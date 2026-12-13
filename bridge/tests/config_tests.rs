@@ -11,6 +11,8 @@ fn parses_minimal_config_with_spec_defaults() {
     assert_eq!(cfg.min_duration_ms, 250);
     assert!((cfg.min_rms - 0.005).abs() < f32::EPSILON);
     assert_eq!(cfg.max_duration_s, 60);
+    assert_eq!(cfg.restore_delay_ms, 150);
+    assert!(!cfg.trailing_space);
     assert!(
         cfg.model_path
             .to_string_lossy()
@@ -18,6 +20,20 @@ fn parses_minimal_config_with_spec_defaults() {
         "unexpected default model_path: {:?}",
         cfg.model_path
     );
+}
+
+#[test]
+fn parses_custom_paste_settings_from_toml() {
+    let cfg = Config::from_toml_str(
+        r#"
+auth_token = "tok"
+restore_delay_ms = 220
+trailing_space = true
+"#,
+    )
+    .expect("valid config");
+    assert_eq!(cfg.restore_delay_ms, 220);
+    assert!(cfg.trailing_space);
 }
 
 #[test]

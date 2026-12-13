@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::paster::Paster;
 use crate::protocol::{
     BridgeMessage, ErrorCode, HandsetMessage, EXPECTED_SAMPLE_RATE, PROTOCOL_VERSION,
 };
@@ -21,6 +22,7 @@ pub struct Bridge {
     local_addr: SocketAddr,
     config: Arc<Config>,
     transcriber: Arc<dyn Transcriber>,
+    paster: Arc<dyn Paster>,
 }
 
 pub struct BridgeHandle {
@@ -75,6 +77,7 @@ impl Bridge {
     pub async fn bind(
         config: Config,
         transcriber: Arc<dyn Transcriber>,
+        paster: Arc<dyn Paster>,
     ) -> Result<Self, std::io::Error> {
         let addr = format!("{}:{}", config.bind_addr, config.port);
         let listener = TcpListener::bind(&addr).await?;
@@ -84,6 +87,7 @@ impl Bridge {
             local_addr,
             config: Arc::new(config),
             transcriber,
+            paster,
         })
     }
 
@@ -99,6 +103,7 @@ impl Bridge {
             job_rx,
             Arc::clone(&self.config),
             Arc::clone(&self.transcriber),
+            Arc::clone(&self.paster),
         ));
 
         let ctx = BridgeContext {

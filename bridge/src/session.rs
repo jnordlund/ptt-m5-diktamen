@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::paster::Paster;
 use crate::protocol::{BridgeMessage, EmptyReason, ErrorCode, EXPECTED_SAMPLE_RATE};
 use crate::transcriber::{compute_rms, pcm_i16_le_to_f32, Transcriber};
 use std::sync::Arc;
@@ -15,15 +16,17 @@ pub async fn run_dictation_worker(
     mut rx: mpsc::UnboundedReceiver<DictationJob>,
     config: Arc<Config>,
     transcriber: Arc<dyn Transcriber>,
+    paster: Arc<dyn Paster>,
 ) {
     while let Some(job) = rx.recv().await {
         let cfg = Arc::clone(&config);
         let tr = Arc::clone(&transcriber);
+        let ps = Arc::clone(&paster);
         let session_id = job.session_id;
         let pcm_bytes = job.pcm_bytes;
 
         let response = tokio::task::spawn_blocking(move || {
-            process_dictation_session(session_id, &pcm_bytes, &cfg, tr.as_ref())
+            process_dictation_session(session_id, &pcm_bytes, &cfg, tr.as_ref(), ps.as_ref())
         })
         .await
         .unwrap_or_else(|err| BridgeMessage::Error {
@@ -41,6 +44,7 @@ fn process_dictation_session(
     pcm_bytes: &[u8],
     config: &Config,
     transcriber: &dyn Transcriber,
+    paster: &dyn Paster,
 ) -> BridgeMessage {
     let pcm_f32 = pcm_i16_le_to_f32(pcm_bytes);
     let min_samples = (EXPECTED_SAMPLE_RATE as u64 * config.min_duration_ms / 1_000) as usize;
@@ -64,16 +68,28 @@ fn process_dictation_session(
         Ok(raw_text) => {
             let text = raw_text.trim().to_string();
             if text.is_empty() {
-                BridgeMessage::Empty {
+                return BridgeMessage::Empty {
                     session_id,
                     reason: EmptyReason::Blank,
-                }
+                };
+            }
+            let latency_ms = started.elapsed().as_millis() as u64;
+            let paste_text = if config.trailing_space {
+                format!("{text} ")
             } else {
-                BridgeMessage::Result {
-                    session_id,
-                    text,
-                    latency_ms: started.elapsed().as_millis() as u64,
-                }
+                text.clone()
+            };
+            if let Err(err) = paster.paste(&paste_text) {
+                return BridgeMessage::Error {
+                    session_id: Some(session_id),
+                    code: ErrorCode::PasteFailed,
+                    message: err.to_string(),
+                };
+            }
+            BridgeMessage::Result {
+                session_id,
+                text,
+                latency_ms,
             }
         }
         Err(err) => BridgeMessage::Error {

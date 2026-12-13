@@ -33,6 +33,7 @@ pub enum EmptyReason {
 pub enum ErrorCode {
     WorkerPanic,
     TranscribeFailed,
+    PasteFailed,
     UnsupportedSampleRate,
     SessionMismatch,
     InvalidMessage,

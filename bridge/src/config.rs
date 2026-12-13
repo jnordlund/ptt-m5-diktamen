@@ -8,6 +8,8 @@ pub const DEFAULT_LANGUAGE: &str = "sv";
 pub const DEFAULT_MIN_DURATION_MS: u64 = 250;
 pub const DEFAULT_MIN_RMS: f32 = 0.005;
 pub const DEFAULT_MAX_DURATION_S: u64 = 60;
+pub const DEFAULT_RESTORE_DELAY_MS: u64 = 150;
+pub const DEFAULT_TRAILING_SPACE: bool = false;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -34,6 +36,8 @@ pub struct Config {
     pub min_duration_ms: u64,
     pub min_rms: f32,
     pub max_duration_s: u64,
+    pub restore_delay_ms: u64,
+    pub trailing_space: bool,
 }
 
 impl Default for Config {
@@ -47,6 +51,8 @@ impl Default for Config {
             min_duration_ms: DEFAULT_MIN_DURATION_MS,
             min_rms: DEFAULT_MIN_RMS,
             max_duration_s: DEFAULT_MAX_DURATION_S,
+            restore_delay_ms: DEFAULT_RESTORE_DELAY_MS,
+            trailing_space: DEFAULT_TRAILING_SPACE,
         }
     }
 }

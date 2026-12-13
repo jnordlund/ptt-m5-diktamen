@@ -11,3 +11,6 @@ language = "sv"
 min_duration_ms = 250
 min_rms = 0.005
 max_duration_s = 60
+
+restore_delay_ms = 150
+trailing_space = false
