@@ -85,11 +85,34 @@ void render_fatal_error(const char* message) {
 
 } // namespace
 
+#if PTT_POWER_DIAG
+uint32_t g_last_diag_ms = 0;
+
+// Prints per-task CPU share (IDLE0/IDLE1 high = low load), CPU clock and die temperature.
+void log_power_diagnostics(uint32_t now_ms) {
+    if (static_cast<uint32_t>(now_ms - g_last_diag_ms) < ptt::config::kPowerDiagIntervalMs) {
+        return;
+    }
+    g_last_diag_ms = now_ms;
+    static char stats[1536];
+    vTaskGetRunTimeStats(stats);
+    Serial.printf("--- [diag] CPU %u MHz, chip %.1f C, free heap %u ---\n%s",
+                  static_cast<unsigned>(getCpuFrequencyMhz()),
+                  static_cast<double>(temperatureRead()),
+                  static_cast<unsigned>(ESP.getFreeHeap()),
+                  stats);
+}
+#endif
+
 void setup() {
+    // Drop from the 240 MHz default before peripherals start; APB stays at 80 MHz on ESP32-S3.
+    setCpuFrequencyMhz(ptt::config::kCpuFrequencyMhz);
+
     auto cfg = M5.config();
     M5.begin(cfg);
     Serial.begin(115200);
-    Serial.println("[handset] Booting StickS3 Handset");
+    Serial.printf("[handset] Booting StickS3 Handset (CPU %u MHz)\n",
+                  static_cast<unsigned>(getCpuFrequencyMhz()));
 
     g_ui.begin();
     g_backlight.reset_at_boot(millis());
@@ -131,6 +154,10 @@ void loop() {
 
     M5.update();
     const uint32_t now_ms = millis();
+
+    if (M5.BtnA.wasPressed() || M5.BtnB.wasPressed()) {
+        g_bridge_link->nudge();
+    }
 
     // 1. Account for DMA bytes captured since last loop iteration.
     const size_t captured_delta = g_audio->consume_captured_bytes();
@@ -289,5 +316,12 @@ void loop() {
         g_audio->play_chirp(pending_chirp, muted);
     }
 
-    vTaskDelay(pdMS_TO_TICKS(5));
+#if PTT_POWER_DIAG
+    log_power_diagnostics(millis());
+#endif
+
+    // Screen asleep and no audio in flight: poll buttons at 50 Hz instead of 200 Hz.
+    const bool deep_idle = !g_backlight.is_awake() && !g_audio->is_capturing();
+    vTaskDelay(pdMS_TO_TICKS(deep_idle ? ptt::config::kMainLoopIdleTickMs
+                                       : ptt::config::kMainLoopActiveTickMs));
 }

@@ -46,6 +46,27 @@ void test_wifi_power_policy_enters_min_modem_sleep_after_idle_grace_and_wakes_im
                       policy.evaluate(false, false, 28000));
 }
 
+void test_reconnect_backoff_doubles_to_cap_and_resets() {
+    ptt::ReconnectBackoff backoff(/*initial_ms=*/2000, /*max_ms=*/30000);
+
+    TEST_ASSERT_EQUAL_UINT32(2000, backoff.next_delay_ms());
+    TEST_ASSERT_EQUAL_UINT32(4000, backoff.next_delay_ms());
+    TEST_ASSERT_EQUAL_UINT32(8000, backoff.next_delay_ms());
+    TEST_ASSERT_EQUAL_UINT32(16000, backoff.next_delay_ms());
+    TEST_ASSERT_EQUAL_UINT32(30000, backoff.next_delay_ms());
+    TEST_ASSERT_EQUAL_UINT32(30000, backoff.next_delay_ms());
+
+    backoff.reset();
+    TEST_ASSERT_EQUAL_UINT32(2000, backoff.next_delay_ms());
+}
+
+void test_reconnect_backoff_does_not_overflow_near_uint32_max() {
+    ptt::ReconnectBackoff backoff(/*initial_ms=*/0x80000000U, /*max_ms=*/0xFFFFFFFFU);
+    TEST_ASSERT_EQUAL_UINT32(0x80000000U, backoff.next_delay_ms());
+    TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFFU, backoff.next_delay_ms());
+    TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFFU, backoff.next_delay_ms());
+}
+
 void test_session_rms_tracker_matches_bridge_normalized_rms_across_chunks() {
     ptt::SessionRmsTracker tracker;
     TEST_ASSERT_FLOAT_WITHIN(0.00001f, 0.0f, tracker.rms());
@@ -74,6 +95,8 @@ void test_session_rms_tracker_matches_bridge_normalized_rms_across_chunks() {
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_wifi_power_policy_enters_min_modem_sleep_after_idle_grace_and_wakes_immediately);
+    RUN_TEST(test_reconnect_backoff_doubles_to_cap_and_resets);
+    RUN_TEST(test_reconnect_backoff_does_not_overflow_near_uint32_max);
     RUN_TEST(test_session_rms_tracker_matches_bridge_normalized_rms_across_chunks);
     return UNITY_END();
 }

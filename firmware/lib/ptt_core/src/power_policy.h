@@ -23,4 +23,22 @@ private:
     uint32_t idle_since_ms_ = 0;
 };
 
+// Exponential retry delay for Wi-Fi reconnects and Bridge rediscovery, so an absent
+// network or sleeping Bridge does not keep the radio busy every couple of seconds.
+// Delays double from initial_ms up to max_ms; reset() after a successful connect
+// (or a user button press) restores the fast initial cadence.
+class ReconnectBackoff {
+public:
+    ReconnectBackoff(uint32_t initial_ms, uint32_t max_ms);
+
+    // Returns the delay to wait before the next attempt and advances the schedule.
+    uint32_t next_delay_ms();
+    void reset();
+
+private:
+    uint32_t initial_ms_;
+    uint32_t max_ms_;
+    uint32_t current_ms_;
+};
+
 } // namespace ptt

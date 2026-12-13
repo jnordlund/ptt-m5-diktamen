@@ -25,6 +25,9 @@ public:
 
     bool start();
     bool is_offline() const { return offline_.load(std::memory_order_acquire); }
+    // Called from the main loop on user activity: skip any pending retry backoff so a
+    // button press reconnects promptly even after a long offline period.
+    void nudge() { nudge_.store(true, std::memory_order_release); }
 
 private:
     static void task_entry(void* param);
@@ -37,6 +40,7 @@ private:
     void handle_ws_event(WStype_t type, uint8_t* payload, size_t length);
     void flush_outbound();
     void update_wifi_power_mode(bool wifi_connected);
+    void apply_nudge(uint32_t now_ms);
 
     SessionController& controller_;
     PcmRingBuffer& ring_;
@@ -55,6 +59,10 @@ private:
     bool tracking_disconnect_ = false;
     WifiPowerPolicy power_policy_;
     WifiPowerMode applied_power_mode_ = WifiPowerMode::Active;
+    ReconnectBackoff discovery_backoff_;
+    ReconnectBackoff wifi_backoff_;
+    uint32_t next_wifi_attempt_ms_ = 0;
+    std::atomic<bool> nudge_{false};
 
     std::string auth_header_;
     std::string bridge_host_;

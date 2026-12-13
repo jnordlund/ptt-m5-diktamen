@@ -25,4 +25,19 @@ WifiPowerMode WifiPowerPolicy::evaluate(bool wifi_connected,
     return WifiPowerMode::Active;
 }
 
+ReconnectBackoff::ReconnectBackoff(uint32_t initial_ms, uint32_t max_ms)
+    : initial_ms_(initial_ms),
+      max_ms_(max_ms < initial_ms ? initial_ms : max_ms),
+      current_ms_(initial_ms) {}
+
+uint32_t ReconnectBackoff::next_delay_ms() {
+    const uint32_t delay = current_ms_;
+    current_ms_ = (current_ms_ > max_ms_ / 2U) ? max_ms_ : current_ms_ * 2U;
+    return delay;
+}
+
+void ReconnectBackoff::reset() {
+    current_ms_ = initial_ms_;
+}
+
 } // namespace ptt

@@ -34,6 +34,8 @@ BridgeLink::BridgeLink(SessionController& controller,
       ring_(ring),
       state_mutex_(state_mutex),
       power_policy_(config::kWifiModemSleepGraceMs),
+      discovery_backoff_(config::kWsReconnectIntervalMs, config::kRediscoveryBackoffMaxMs),
+      wifi_backoff_(config::kWifiRetryInitialMs, config::kWifiRetryBackoffMaxMs),
       auth_header_(std::string("Authorization: Bearer ") + secrets::kBridgeAuthToken) {}
 
 bool BridgeLink::start() {
@@ -69,6 +71,7 @@ void BridgeLink::task_entry(void* param) {
 
 void BridgeLink::run_loop() {
     while (true) {
+        apply_nudge(millis());
         if (WiFi.status() != WL_CONNECTED) {
             // Wake radio to WIFI_PS_NONE before blocking Wi-Fi reconnect scan.
             update_wifi_power_mode(false);
@@ -100,7 +103,7 @@ void BridgeLink::run_loop() {
                     needs_rediscovery_ = false;
                 } else {
                     offline_.store(true, std::memory_order_release);
-                    next_discovery_ms_ = millis() + config::kWsReconnectIntervalMs;
+                    next_discovery_ms_ = millis() + discovery_backoff_.next_delay_ms();
                 }
             }
             vTaskDelay(pdMS_TO_TICKS(50));
@@ -130,17 +133,33 @@ void BridgeLink::run_loop() {
 
         update_wifi_power_mode(true);
         flush_outbound();
-        vTaskDelay(applied_power_mode_ == WifiPowerMode::MinModemSleep
-                       ? pdMS_TO_TICKS(config::kWifiModemSleepIdleTickMs)
-                       : 1);
+        vTaskDelay(pdMS_TO_TICKS(applied_power_mode_ == WifiPowerMode::MinModemSleep
+                                     ? config::kWifiModemSleepIdleTickMs
+                                     : config::kNetActiveTickMs));
+    }
+}
+
+void BridgeLink::apply_nudge(uint32_t now_ms) {
+    if (!nudge_.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
+    discovery_backoff_.reset();
+    wifi_backoff_.reset();
+    next_wifi_attempt_ms_ = now_ms;
+    if (needs_rediscovery_) {
+        next_discovery_ms_ = now_ms;
     }
 }
 
 void BridgeLink::update_wifi_power_mode(bool wifi_connected) {
     bool idle_ready = false;
-    if (wifi_connected && ws_.isConnected()) {
+    if (wifi_connected) {
+        const bool ws_connected = ws_.isConnected();
         if (MutexGuard lock(state_mutex_); lock) {
-            idle_ready = controller_.is_idle_for_power_save();
+            // Bridge absent (rediscovery / reconnect backoff): nothing to stream, so let the
+            // radio doze between retries instead of burning WIFI_PS_NONE indefinitely.
+            idle_ready = ws_connected ? controller_.is_idle_for_power_save()
+                                      : !controller_.is_capturing();
         }
     }
 
@@ -172,9 +191,19 @@ bool BridgeLink::ensure_wifi_connected() {
     }
 
     mdns_started_ = false;
+    // Back off between blocking scans so an out-of-range handset does not rescan every 250 ms.
+    if (static_cast<int32_t>(millis() - next_wifi_attempt_ms_) < 0) {
+        offline_.store(true, std::memory_order_release);
+        return false;
+    }
     const uint8_t status = wifi_multi_.run(5000);
     const bool connected = (status == WL_CONNECTED);
     offline_.store(!connected, std::memory_order_release);
+    if (connected) {
+        wifi_backoff_.reset();
+    } else {
+        next_wifi_attempt_ms_ = millis() + wifi_backoff_.next_delay_ms();
+    }
     return connected;
 }
 
@@ -243,7 +272,7 @@ void BridgeLink::trigger_rediscovery(uint32_t now_ms) {
     ws_configured_ = false;
     needs_rediscovery_ = true;
     tracking_disconnect_ = false;
-    next_discovery_ms_ = now_ms + config::kWsReconnectIntervalMs;
+    next_discovery_ms_ = now_ms + discovery_backoff_.next_delay_ms();
 }
 
 void BridgeLink::handle_ws_event(WStype_t type, uint8_t* payload, size_t length) {
@@ -251,6 +280,7 @@ void BridgeLink::handle_ws_event(WStype_t type, uint8_t* payload, size_t length)
         case WStype_CONNECTED:
             Serial.println("[net] WebSocket connected; waiting for Bridge hello");
             tracking_disconnect_ = false;
+            discovery_backoff_.reset();
             break;
 
         case WStype_DISCONNECTED:
