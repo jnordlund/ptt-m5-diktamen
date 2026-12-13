@@ -168,4 +168,23 @@ void BacklightController::tick(uint32_t now_ms, bool is_idle) {
     }
 }
 
+BatteryLevelFilter::BatteryLevelFilter(float smoothing) : smoothing_(smoothing) {}
+
+std::optional<uint8_t> BatteryLevelFilter::update(std::optional<uint8_t> raw_pct, bool charging) {
+    if (!raw_pct.has_value()) {
+        return displayed_;
+    }
+    const float raw = static_cast<float>(std::min<uint8_t>(*raw_pct, 100));
+    if (!displayed_.has_value()) {
+        smoothed_ = raw;
+        displayed_ = static_cast<uint8_t>(raw);
+        return displayed_;
+    }
+
+    smoothed_ += smoothing_ * (raw - smoothed_);
+    const auto candidate = static_cast<uint8_t>(std::clamp(smoothed_ + 0.5f, 0.0f, 100.0f));
+    displayed_ = charging ? std::max(*displayed_, candidate) : std::min(*displayed_, candidate);
+    return displayed_;
+}
+
 } // namespace ptt

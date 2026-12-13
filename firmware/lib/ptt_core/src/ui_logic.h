@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,25 @@ private:
     uint32_t wake_duration_ms_;
     bool awake_ = true;
     uint32_t sleep_at_ms_ = 0;
+};
+
+// Stabilises the voltage-derived battery percentage for display. On USB-C the charge
+// current makes raw readings jump several percent between samples, so samples are
+// exponentially smoothed and the shown value only moves in the direction implied by
+// the charging state (up while charging, down while discharging).
+class BatteryLevelFilter {
+public:
+    explicit BatteryLevelFilter(float smoothing = 0.2f);
+
+    // Feeds one raw sample (nullopt = unreadable) and returns the percentage to show.
+    std::optional<uint8_t> update(std::optional<uint8_t> raw_pct, bool charging);
+
+    std::optional<uint8_t> displayed() const { return displayed_; }
+
+private:
+    float smoothing_;
+    float smoothed_ = 0.0f;
+    std::optional<uint8_t> displayed_;
 };
 
 } // namespace ptt
