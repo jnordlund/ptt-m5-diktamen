@@ -7,6 +7,12 @@
 
 namespace ptt {
 
+namespace {
+
+constexpr uint8_t kAudioCore = 1;
+
+} // namespace
+
 HandsetAudio::~HandsetAudio() {
     stop_capture();
     if (M5.Mic.isRunning()) {
@@ -40,6 +46,7 @@ bool HandsetAudio::begin() {
     auto mic_cfg = M5.Mic.config();
     mic_cfg.sample_rate = config::kSampleRateHz;
     mic_cfg.stereo = false;
+    mic_cfg.task_pinned_core = kAudioCore; // Keep audio capture exclusively on Core 1.
     M5.Mic.config(mic_cfg);
 
     M5.Mic.setBufferReleaseCallback(this, &HandsetAudio::buffer_release_callback);
@@ -49,9 +56,10 @@ bool HandsetAudio::begin() {
         return false;
     }
 
-    Serial.printf("[audio] Ready (4 MB PSRAM @ %p, %u Hz mono)\n",
+    Serial.printf("[audio] Ready (4 MB PSRAM @ %p, %u Hz mono, core %u)\n",
                   static_cast<void*>(psram_storage_),
-                  static_cast<unsigned>(config::kSampleRateHz));
+                  static_cast<unsigned>(config::kSampleRateHz),
+                  static_cast<unsigned>(kAudioCore));
     return true;
 }
 
@@ -66,8 +74,8 @@ bool HandsetAudio::start_capture() {
     captured_bytes_delta_.store(0, std::memory_order_relaxed);
     capturing_.store(true, std::memory_order_release);
 
-    const bool first_ok = queue_dma_buffer(dma_buffers_[0]);
-    const bool second_ok = queue_dma_buffer(dma_buffers_[1]);
+    const bool first_ok = queue_dma_buffer(dma_buffers_[0], false);
+    const bool second_ok = queue_dma_buffer(dma_buffers_[1], false);
     if (!first_ok && !second_ok) {
         capturing_.store(false, std::memory_order_release);
         Serial.println("[audio] Failed to queue initial DMA buffers");
@@ -92,9 +100,12 @@ size_t HandsetAudio::consume_captured_bytes() {
     return captured_bytes_delta_.exchange(0, std::memory_order_acq_rel);
 }
 
-bool HandsetAudio::queue_dma_buffer(int16_t* buffer) {
+bool HandsetAudio::queue_dma_buffer(int16_t* buffer, bool use_current_rate) {
     in_flight_.fetch_add(1, std::memory_order_acq_rel);
-    if (!M5.Mic.record(buffer, config::kDmaChunkSamples, config::kSampleRateHz, false)) {
+    const bool queued = use_current_rate
+        ? M5.Mic.record(buffer, config::kDmaChunkSamples)
+        : M5.Mic.record(buffer, config::kDmaChunkSamples, config::kSampleRateHz, false);
+    if (!queued) {
         in_flight_.fetch_sub(1, std::memory_order_acq_rel);
         return false;
     }
@@ -117,10 +128,7 @@ void HandsetAudio::on_buffer_released(int16_t* samples, size_t sample_count) {
 
     if (capturing_.load(std::memory_order_acquire)) {
         // Re-queue immediately at current sample rate for continuous capture.
-        in_flight_.fetch_add(1, std::memory_order_acq_rel);
-        if (!M5.Mic.record(samples, config::kDmaChunkSamples)) {
-            in_flight_.fetch_sub(1, std::memory_order_acq_rel);
-        }
+        queue_dma_buffer(samples, true);
     }
 
     in_flight_.fetch_sub(1, std::memory_order_acq_rel);

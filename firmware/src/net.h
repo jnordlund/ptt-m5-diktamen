@@ -30,6 +30,7 @@ private:
     bool ensure_wifi_connected();
     bool discover_bridge(std::string& host_out, uint16_t& port_out);
     void connect_websocket(const std::string& host, uint16_t port);
+    void trigger_rediscovery(uint32_t now_ms);
     void handle_ws_event(WStype_t type, uint8_t* payload, size_t length);
     void flush_outbound();
 
@@ -45,7 +46,8 @@ private:
     bool ws_configured_ = false;
     bool needs_rediscovery_ = true;
     uint32_t next_discovery_ms_ = 0;
-    uint8_t disconnect_count_ = 0;
+    uint32_t disconnected_since_ms_ = 0;
+    bool tracking_disconnect_ = false;
 
     std::string auth_header_;
     std::string bridge_host_;

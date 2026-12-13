@@ -8,6 +8,7 @@
 
 #include "audio.h"
 #include "config.h"
+#include "mutex_guard.h"
 #include "net.h"
 #include "session_controller.h"
 #include "ui.h"
@@ -87,18 +88,18 @@ void loop() {
 
     // 1. Account for DMA bytes captured since last loop iteration.
     const size_t captured_delta = g_audio->consume_captured_bytes();
-    if (captured_delta > 0 && xSemaphoreTake(g_state_mutex, portMAX_DELAY) == pdTRUE) {
-        g_controller->on_audio_captured(captured_delta, now_ms);
-        xSemaphoreGive(g_state_mutex);
+    if (captured_delta > 0) {
+        if (ptt::MutexGuard lock(g_state_mutex); lock) {
+            g_controller->on_audio_captured(captured_delta, now_ms);
+        }
     }
 
     // 2. BtnA pressed -> start Dictation Session and DMA capture immediately.
     if (M5.BtnA.wasPressed()) {
         bool should_capture = false;
-        if (xSemaphoreTake(g_state_mutex, portMAX_DELAY) == pdTRUE) {
+        if (ptt::MutexGuard lock(g_state_mutex); lock) {
             g_controller->on_button_a_down(now_ms, read_battery_pct(), *g_audio->ring_buffer());
             should_capture = g_controller->is_capturing();
-            xSemaphoreGive(g_state_mutex);
         }
         if (should_capture) {
             g_audio->start_capture();
@@ -111,28 +112,35 @@ void loop() {
             g_audio->stop_capture();
         }
         const size_t tail_delta = g_audio->consume_captured_bytes();
-        if (xSemaphoreTake(g_state_mutex, portMAX_DELAY) == pdTRUE) {
+        if (ptt::MutexGuard lock(g_state_mutex); lock) {
             if (tail_delta > 0) {
                 g_controller->on_audio_captured(tail_delta, now_ms);
             }
             g_controller->on_button_a_up(now_ms);
-            xSemaphoreGive(g_state_mutex);
         }
     }
 
-    // 4. Advance timers (60 s cap, 10 s post-stop timeout, banner expiry) & snapshot UI.
+    // 4. Advance timers (60 s cap, 10 s post-stop timeout, banner expiry) & check capture state.
     bool controller_capturing = false;
     ptt::UiSnapshot snap{};
-    if (xSemaphoreTake(g_state_mutex, portMAX_DELAY) == pdTRUE) {
+    if (ptt::MutexGuard lock(g_state_mutex); lock) {
         g_controller->tick(now_ms, *g_audio->ring_buffer());
         controller_capturing = g_controller->is_capturing();
         snap = g_controller->ui_snapshot(now_ms);
-        xSemaphoreGive(g_state_mutex);
     }
 
-    // Stop DMA if SessionController ended capture automatically (60 s cap or disconnect).
+    // Stop DMA if SessionController ended capture automatically (60 s cap or disconnect),
+    // then notify controller so the final DMA tail flushes before stop is emitted.
     if (g_audio->is_capturing() && !controller_capturing) {
         g_audio->stop_capture();
+        const size_t tail_delta = g_audio->consume_captured_bytes();
+        if (ptt::MutexGuard lock(g_state_mutex); lock) {
+            if (tail_delta > 0) {
+                g_controller->on_audio_captured(tail_delta, millis());
+            }
+            g_controller->on_capture_stopped(millis());
+            snap = g_controller->ui_snapshot(millis());
+        }
     }
 
     g_ui.render(snap);

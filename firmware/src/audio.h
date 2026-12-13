@@ -29,7 +29,7 @@ public:
 private:
     static void buffer_release_callback(void* args, void* data, size_t length);
     void on_buffer_released(int16_t* samples, size_t sample_count);
-    bool queue_dma_buffer(int16_t* buffer);
+    bool queue_dma_buffer(int16_t* buffer, bool use_current_rate);
 
     uint8_t* psram_storage_ = nullptr;
     std::unique_ptr<PcmRingBuffer> ring_;

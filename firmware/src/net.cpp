@@ -5,6 +5,7 @@
 #include <WiFi.h>
 
 #include "config.h"
+#include "mutex_guard.h"
 
 #if __has_include("secrets.h")
 #include "secrets.h"
@@ -21,7 +22,7 @@ constexpr uint32_t kNetTaskStackBytes = 8192;
 constexpr UBaseType_t kNetTaskPriority = 2;
 constexpr BaseType_t kNetCore = 0;
 constexpr int kMaxBurstFramesPerTick = 8;
-constexpr uint8_t kRediscoverAfterDisconnects = 3;
+constexpr uint32_t kRediscoverAfterOfflineMs = config::kWsReconnectIntervalMs * 3;
 
 } // namespace
 
@@ -71,9 +72,9 @@ void BridgeLink::run_loop() {
                 ws_.disconnect();
                 ws_configured_ = false;
                 needs_rediscovery_ = true;
-                if (xSemaphoreTake(state_mutex_, portMAX_DELAY) == pdTRUE) {
+                tracking_disconnect_ = false;
+                if (MutexGuard lock(state_mutex_); lock) {
                     controller_.on_bridge_disconnected(millis(), ring_);
-                    xSemaphoreGive(state_mutex_);
                 }
             }
             vTaskDelay(pdMS_TO_TICKS(250));
@@ -88,7 +89,6 @@ void BridgeLink::run_loop() {
                 if (discover_bridge(host, port)) {
                     connect_websocket(host, port);
                     needs_rediscovery_ = false;
-                    disconnect_count_ = 0;
                 } else {
                     next_discovery_ms_ = millis() + config::kWsReconnectIntervalMs;
                 }
@@ -98,6 +98,24 @@ void BridgeLink::run_loop() {
         }
 
         ws_.loop();
+
+        // Links2004/WebSockets does not emit WStype_DISCONNECTED when TCP connect() fails,
+        // so trigger mDNS rediscovery if the socket stays offline past kRediscoverAfterOfflineMs.
+        if (ws_.isConnected()) {
+            tracking_disconnect_ = false;
+        } else {
+            const uint32_t now_ms = millis();
+            if (!tracking_disconnect_) {
+                tracking_disconnect_ = true;
+                disconnected_since_ms_ = now_ms;
+            } else if (static_cast<uint32_t>(now_ms - disconnected_since_ms_) >=
+                       kRediscoverAfterOfflineMs) {
+                Serial.println("[net] Bridge unreachable; re-running mDNS discovery");
+                trigger_rediscovery(now_ms);
+                continue;
+            }
+        }
+
         flush_outbound();
         vTaskDelay(1);
     }
@@ -121,27 +139,21 @@ bool BridgeLink::ensure_wifi_connected() {
 }
 
 bool BridgeLink::discover_bridge(std::string& host_out, uint16_t& port_out) {
-    const uint32_t start_ms = millis();
     if (mdns_started_) {
         Serial.println("[net] Querying mDNS _m5ptt._tcp.local.");
-        while (static_cast<uint32_t>(millis() - start_ms) < config::kMdnsLookupTimeoutMs) {
-            const int found = MDNS.queryService(config::kMdnsServiceName, config::kMdnsServiceProto);
-            if (found > 0) {
-                const IPAddress ip = MDNS.address(0);
-                const uint16_t port = MDNS.port(0);
-                if (ip != IPAddress(0, 0, 0, 0) && port != 0) {
-                    host_out = ip.toString().c_str();
-                    port_out = port;
-                    Serial.printf("[net] Discovered Bridge via mDNS: %s:%u\n",
-                                  host_out.c_str(),
-                                  static_cast<unsigned>(port_out));
-                    return true;
-                }
+        // Single ESPmDNS queryService() call waits up to its built-in 3 s timeout.
+        const int found = MDNS.queryService(config::kMdnsServiceName, config::kMdnsServiceProto);
+        if (found > 0) {
+            const IPAddress ip = MDNS.address(0);
+            const uint16_t port = MDNS.port(0);
+            if (ip != IPAddress(0, 0, 0, 0) && port != 0) {
+                host_out = ip.toString().c_str();
+                port_out = port;
+                Serial.printf("[net] Discovered Bridge via mDNS: %s:%u\n",
+                              host_out.c_str(),
+                              static_cast<unsigned>(port_out));
+                return true;
             }
-            if (static_cast<uint32_t>(millis() - start_ms) >= config::kMdnsLookupTimeoutMs) {
-                break;
-            }
-            vTaskDelay(pdMS_TO_TICKS(250));
         }
     }
 
@@ -165,6 +177,8 @@ void BridgeLink::connect_websocket(const std::string& host, uint16_t port) {
     }
     bridge_host_ = host;
     bridge_port_ = port;
+    tracking_disconnect_ = true;
+    disconnected_since_ms_ = millis();
 
     ws_.onEvent([this](WStype_t type, uint8_t* payload, size_t length) {
         this->handle_ws_event(type, payload, length);
@@ -184,26 +198,29 @@ void BridgeLink::connect_websocket(const std::string& host, uint16_t port) {
                   config::kBridgeWsPath);
 }
 
+void BridgeLink::trigger_rediscovery(uint32_t now_ms) {
+    ws_.disconnect();
+    ws_configured_ = false;
+    needs_rediscovery_ = true;
+    tracking_disconnect_ = false;
+    next_discovery_ms_ = now_ms + config::kWsReconnectIntervalMs;
+}
+
 void BridgeLink::handle_ws_event(WStype_t type, uint8_t* payload, size_t length) {
     switch (type) {
         case WStype_CONNECTED:
             Serial.println("[net] WebSocket connected; waiting for Bridge hello");
-            disconnect_count_ = 0;
+            tracking_disconnect_ = false;
             break;
 
         case WStype_DISCONNECTED:
             Serial.println("[net] WebSocket disconnected");
-            if (xSemaphoreTake(state_mutex_, portMAX_DELAY) == pdTRUE) {
+            if (MutexGuard lock(state_mutex_); lock) {
                 controller_.on_bridge_disconnected(millis(), ring_);
-                xSemaphoreGive(state_mutex_);
             }
-            ++disconnect_count_;
-            if (disconnect_count_ >= kRediscoverAfterDisconnects) {
-                ws_.disconnect();
-                ws_configured_ = false;
-                needs_rediscovery_ = true;
-                next_discovery_ms_ = millis() + config::kWsReconnectIntervalMs;
-                disconnect_count_ = 0;
+            if (!tracking_disconnect_) {
+                tracking_disconnect_ = true;
+                disconnected_since_ms_ = millis();
             }
             break;
 
@@ -223,9 +240,8 @@ void BridgeLink::handle_ws_event(WStype_t type, uint8_t* payload, size_t length)
                               event->model.c_str(),
                               event->ready ? 1 : 0);
             }
-            if (xSemaphoreTake(state_mutex_, portMAX_DELAY) == pdTRUE) {
+            if (MutexGuard lock(state_mutex_); lock) {
                 controller_.on_bridge_event(*event, millis());
-                xSemaphoreGive(state_mutex_);
             }
             break;
         }
@@ -246,9 +262,8 @@ void BridgeLink::flush_outbound() {
 
     for (int i = 0; i < kMaxBurstFramesPerTick; ++i) {
         OutboundAction action{};
-        if (xSemaphoreTake(state_mutex_, portMAX_DELAY) == pdTRUE) {
+        if (MutexGuard lock(state_mutex_); lock) {
             action = controller_.next_outbound(millis(), ring_);
-            xSemaphoreGive(state_mutex_);
         }
 
         if (action.kind == OutboundKind::None) {
@@ -264,6 +279,11 @@ void BridgeLink::flush_outbound() {
 
         if (!sent) {
             Serial.println("[net] WebSocket send failed; forcing reconnect");
+            if (action.is_start) {
+                if (MutexGuard lock(state_mutex_); lock) {
+                    controller_.on_start_send_failed();
+                }
+            }
             ws_.disconnect();
             break;
         }

@@ -4,6 +4,10 @@ namespace ptt {
 
 namespace {
 
+constexpr uint8_t kExpectedProtocolVersion = 1;
+constexpr const char* kNoContactMessage = "Ingen kontakt";
+constexpr const char* kBridgeErrorMessage = "Bridge-fel";
+
 bool elapsed_since(uint32_t now_ms, uint32_t start_ms, uint32_t duration_ms) {
     return static_cast<uint32_t>(now_ms - start_ms) >= duration_ms;
 }
@@ -28,7 +32,10 @@ SessionController::SessionController(SessionConfig cfg) : cfg_(cfg) {}
 void SessionController::on_button_a_down(uint32_t now_ms,
                                          std::optional<uint8_t> battery_pct,
                                          PcmRingBuffer& ring) {
-    if (ignore_button_until_release_ || state_ == State::Capturing || state_ == State::Draining) {
+    if (ignore_button_until_release_ ||
+        state_ == State::Capturing ||
+        state_ == State::StoppingCapture ||
+        state_ == State::Draining) {
         return;
     }
 
@@ -47,8 +54,8 @@ void SessionController::on_button_a_down(uint32_t now_ms,
 
 void SessionController::on_button_a_up(uint32_t now_ms) {
     ignore_button_until_release_ = false;
-    if (state_ == State::Capturing) {
-        begin_draining(now_ms, false);
+    if (state_ == State::Capturing || state_ == State::StoppingCapture) {
+        begin_draining(now_ms);
     }
 }
 
@@ -59,14 +66,20 @@ void SessionController::on_audio_captured(size_t bytes_written, uint32_t now_ms)
     captured_bytes_ += bytes_written;
     if (captured_bytes_ >= cfg_.max_session_bytes ||
         elapsed_since(now_ms, started_at_ms_, cfg_.max_session_ms)) {
-        begin_draining(now_ms, true);
+        begin_stopping_capture(now_ms);
+    }
+}
+
+void SessionController::on_capture_stopped(uint32_t now_ms) {
+    if (state_ == State::StoppingCapture) {
+        begin_draining(now_ms);
     }
 }
 
 void SessionController::on_bridge_event(const BridgeEvent& event, uint32_t now_ms) {
     switch (event.type) {
         case BridgeEventType::Hello:
-            bridge_ready_ = event.ready && (event.protocol_version == 1);
+            bridge_ready_ = event.ready && (event.protocol_version == kExpectedProtocolVersion);
             return;
 
         case BridgeEventType::Result:
@@ -95,24 +108,31 @@ void SessionController::on_bridge_event(const BridgeEvent& event, uint32_t now_m
             if (!event.session_id.has_value() || *event.session_id == session_id_) {
                 const std::string label =
                     !event.error_message.empty() ? event.error_message : event.error_code;
-                enter_error(label.empty() ? "Bridge-fel" : label, now_ms);
+                enter_error(label.empty() ? kBridgeErrorMessage : label, now_ms);
             }
             return;
     }
+}
+
+void SessionController::on_start_send_failed() {
+    start_sent_ = false;
 }
 
 void SessionController::on_bridge_disconnected(uint32_t now_ms, PcmRingBuffer& ring) {
     bridge_ready_ = false;
     if (state_ == State::AwaitingResult) {
         ring.discard();
-        enter_error("Ingen kontakt", now_ms);
+        enter_error(kNoContactMessage, now_ms);
         return;
     }
-    if ((state_ == State::Capturing || state_ == State::Draining) && start_sent_) {
-        const bool was_capturing = (state_ == State::Capturing);
+    if ((state_ == State::Capturing ||
+         state_ == State::StoppingCapture ||
+         state_ == State::Draining) &&
+        start_sent_) {
+        const bool was_holding = (state_ == State::Capturing || state_ == State::StoppingCapture);
         ring.discard();
-        enter_error("Ingen kontakt", now_ms);
-        if (was_capturing) {
+        enter_error(kNoContactMessage, now_ms);
+        if (was_holding) {
             ignore_button_until_release_ = true;
         }
     }
@@ -121,14 +141,16 @@ void SessionController::on_bridge_disconnected(uint32_t now_ms, PcmRingBuffer& r
 void SessionController::tick(uint32_t now_ms, PcmRingBuffer& ring) {
     if (state_ == State::Capturing &&
         elapsed_since(now_ms, started_at_ms_, cfg_.max_session_ms)) {
-        begin_draining(now_ms, true);
+        begin_stopping_capture(now_ms);
         return;
     }
 
-    if ((state_ == State::Draining || state_ == State::AwaitingResult) &&
+    // Only discard buffered audio after stop if Bridge stays unreachable for 10 s.
+    if (state_ == State::Draining &&
+        !bridge_ready_ &&
         elapsed_since(now_ms, stopped_at_ms_, cfg_.post_stop_timeout_ms)) {
         ring.discard();
-        enter_error("Ingen kontakt", now_ms);
+        enter_error(kNoContactMessage, now_ms);
         return;
     }
 
@@ -148,7 +170,9 @@ OutboundAction SessionController::next_outbound(uint32_t now_ms, PcmRingBuffer& 
         return {};
     }
 
-    if (state_ != State::Capturing && state_ != State::Draining) {
+    if (state_ != State::Capturing &&
+        state_ != State::StoppingCapture &&
+        state_ != State::Draining) {
         return {};
     }
 
@@ -156,6 +180,7 @@ OutboundAction SessionController::next_outbound(uint32_t now_ms, PcmRingBuffer& 
         start_sent_ = true;
         OutboundAction action{};
         action.kind = OutboundKind::Text;
+        action.is_start = true;
         action.text = encode_start(session_id_, cfg_.sample_rate_hz, session_battery_pct_);
         return action;
     }
@@ -206,6 +231,7 @@ UiSnapshot SessionController::ui_snapshot(uint32_t now_ms) const {
             snap.buffering = !bridge_ready_;
             snap.elapsed_ms = static_cast<uint32_t>(now_ms - started_at_ms_);
             break;
+        case State::StoppingCapture:
         case State::Draining:
         case State::AwaitingResult:
             snap.phase = UiPhase::Transcribing;
@@ -229,12 +255,15 @@ UiSnapshot SessionController::ui_snapshot(uint32_t now_ms) const {
     return snap;
 }
 
-void SessionController::begin_draining(uint32_t now_ms, bool reached_cap) {
+void SessionController::begin_stopping_capture(uint32_t now_ms) {
+    state_ = State::StoppingCapture;
+    stopped_at_ms_ = now_ms;
+    ignore_button_until_release_ = true;
+}
+
+void SessionController::begin_draining(uint32_t now_ms) {
     state_ = State::Draining;
     stopped_at_ms_ = now_ms;
-    if (reached_cap) {
-        ignore_button_until_release_ = true;
-    }
 }
 
 void SessionController::enter_error(const std::string& message, uint32_t now_ms) {

@@ -38,6 +38,7 @@ enum class OutboundKind {
 
 struct OutboundAction {
     OutboundKind kind = OutboundKind::None;
+    bool is_start = false;
     std::string text;
     std::vector<uint8_t> binary;
 };
@@ -61,8 +62,10 @@ public:
                           PcmRingBuffer& ring);
     void on_button_a_up(uint32_t now_ms);
     void on_audio_captured(size_t bytes_written, uint32_t now_ms);
+    void on_capture_stopped(uint32_t now_ms);
 
     void on_bridge_event(const BridgeEvent& event, uint32_t now_ms);
+    void on_start_send_failed();
     void on_bridge_disconnected(uint32_t now_ms, PcmRingBuffer& ring);
 
     void tick(uint32_t now_ms, PcmRingBuffer& ring);
@@ -77,6 +80,7 @@ private:
     enum class State {
         Idle,
         Capturing,
+        StoppingCapture,
         Draining,
         AwaitingResult,
         ShowingResult,
@@ -84,7 +88,8 @@ private:
         ShowingError,
     };
 
-    void begin_draining(uint32_t now_ms, bool reached_cap);
+    void begin_stopping_capture(uint32_t now_ms);
+    void begin_draining(uint32_t now_ms);
     void enter_error(const std::string& message, uint32_t now_ms);
 
     SessionConfig cfg_;

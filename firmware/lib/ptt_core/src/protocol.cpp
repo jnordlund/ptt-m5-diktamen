@@ -141,13 +141,9 @@ public:
             }
             return depth == 0;
         }
-        if (c == 't' && src_.compare(pos_, 4, "true") == 0) {
-            pos_ += 4;
-            return true;
-        }
-        if (c == 'f' && src_.compare(pos_, 5, "false") == 0) {
-            pos_ += 5;
-            return true;
+        if (c == 't' || c == 'f') {
+            bool dummy = false;
+            return parse_bool(dummy);
         }
         if (c == 'n' && src_.compare(pos_, 4, "null") == 0) {
             pos_ += 4;

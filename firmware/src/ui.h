@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "session_controller.h"
@@ -14,13 +15,25 @@ public:
     void render(const UiSnapshot& snap);
 
 private:
-    bool initialized_ = false;
-    UiPhase last_phase_ = UiPhase::Connecting;
-    bool last_bridge_ready_ = false;
-    bool last_buffering_ = false;
-    uint32_t last_elapsed_sec_ = UINT32_MAX;
-    std::string last_text_;
-    uint64_t last_latency_ms_ = 0;
+    struct RenderedState {
+        UiPhase phase = UiPhase::Connecting;
+        bool bridge_ready = false;
+        bool buffering = false;
+        uint32_t elapsed_sec = 0;
+        std::string text;
+        uint64_t latency_ms = 0;
+
+        bool operator==(const RenderedState& other) const {
+            return phase == other.phase &&
+                   bridge_ready == other.bridge_ready &&
+                   buffering == other.buffering &&
+                   elapsed_sec == other.elapsed_sec &&
+                   text == other.text &&
+                   latency_ms == other.latency_ms;
+        }
+    };
+
+    std::optional<RenderedState> last_rendered_;
 };
 
 } // namespace ptt
