@@ -9,7 +9,7 @@ model_path = "/Users/jnordlund/Library/Application Support/com.pais.handy/models
 language = "sv"
 
 min_duration_ms = 250
-min_rms = 0.06
+min_rms = 0.04
 max_duration_s = 60
 
 restore_delay_ms = 150

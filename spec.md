@@ -146,7 +146,7 @@ sequenceDiagram
 
 ### Transkribering, Filter & Samtidighet
 - **Modell:** `/Users/jnordlund/Library/Application Support/com.pais.handy/models/pianissimo-sv-Q8_0.gguf` laddas en gång vid start (`Model::load`), förvärms med `0.5 s` tystnad, och körs med `RunOptions { language: Some("sv".into()), .. }`.
-- **Tystnads- & kortklippsfilter:** Avvisa klipp kortare än `min_duration_ms = 250` (`too_short`) eller under normaliserad RMS-tröskel `min_rms = 0.06` (`silence`, kalibrerad mot fysiska StickS3:s MEMS-mikrofon). Rör aldrig urklippet om Pianissimo returnerar tomt/whitespace (`blank`).
+- **Tystnads- & kortklippsfilter:** Avvisa klipp kortare än `min_duration_ms = 250` (`too_short`) eller under normaliserad RMS-tröskel `min_rms = 0.04` (`silence`, kalibrerad mot fysiska StickS3:s MEMS-mikrofon). Rör aldrig urklippet om Pianissimo returnerar tomt/whitespace (`blank`).
 - **Samtidighet:** En aktiv **Handset**-anslutning åt gången (ny giltig anslutning ersätter en gammal hängande). **Dictation Sessions** serialiseras i en kö så snabba knapptryck i rad aldrig tappar tal eller krockar vid urklippsåterställning.
 
 ### Urklippsbevarande Inklistring (`Cmd+V`) & `Return`
@@ -197,10 +197,12 @@ ptt-m5-diktamen/
 
 ## 8. Verifierade kalibreringsvärden (Handset + Bridge)
 Empiriskt uppmätta på fysiska M5Stack StickS3 (**Handset**, `ES8311` + `M5Unified@0.3.1` med default `ADC_VOLUME=0xFF`, `magnification=16`) i vanlig rumsmiljö:
-- **MEMS-mikrofon RMS (`min_rms = 0.06`):**
+- **MEMS-mikrofon RMS (`min_rms = 0.04`):**
   - Tyst rum (utan tal, 2–3 s): `RMS ≈ 0.026 – 0.034` → avvisas direkt som `empty` (`silence` / `"Tystnad"`) utan Metal-inferens.
-  - Lågmält svenskt tal (~15–30 cm): `RMS ≈ 0.160` (~2.7× över tröskeln).
-  - Normalt svenskt tal: `RMS ≈ 0.231` (~3.9× över tröskeln).
+  - Lågmält svenskt tal (~15–30 cm): `RMS ≈ 0.160` (~4× över tröskeln).
+  - Normalt svenskt tal: `RMS ≈ 0.231` (~5.8× över tröskeln).
+  - Nära munnen (normal röst): `RMS ≈ 0.131 – 0.176`.
+  - Normalt tal på armlängds avstånd (~40–50 cm, 1.2–1.9 s): `RMS ≈ 0.050 – 0.063`. Den tidigare tröskeln `0.06` avvisade 4 av 6 sådana klipp som `"Tystnad"`; `0.04` släpper igenom alla och ligger fortfarande över rumsbruset. RMS beräknas över hela klippet, så pauser och tystnad före/efter talet sänker värdet.
   - Live **VU-meter**-intervall kalibrerat till `-28 dBFS .. -4 dBFS` så rumsbrus (`<= 0.034`) håller `0` segment och lågmält/normalt tal ger tydligt utslag.
 - **Wi-Fi Modem Sleep (`WIFI_PS_MIN_MODEM`):**
   - Aktiveras automatiskt efter `kWifiModemSleepGraceMs = 2000 ms` stabilt `Idle` (ansluten **Bridge** utan väntande kontrollmeddelanden) och lägger Core 0 på `kWifiModemSleepIdleTickMs = 10 ms` tick-vila.
