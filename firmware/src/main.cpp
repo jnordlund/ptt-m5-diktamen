@@ -9,6 +9,7 @@
 
 #include "audio.h"
 #include "config.h"
+#include "loop_profiler.h"
 #include "mutex_guard.h"
 #include "net.h"
 #include "session_controller.h"
@@ -87,12 +88,14 @@ void render_fatal_error(const char* message) {
 
 #if PTT_POWER_DIAG
 uint32_t g_last_diag_ms = 0;
+ptt::diag::LoopProfiler g_loop_profiler;
 
 // Prints per-task CPU share (IDLE0/IDLE1 high = low load), CPU clock and die temperature.
 void log_power_diagnostics(uint32_t now_ms) {
     if (static_cast<uint32_t>(now_ms - g_last_diag_ms) < ptt::config::kPowerDiagIntervalMs) {
         return;
     }
+    g_loop_profiler.report_and_reset(now_ms - g_last_diag_ms);
     g_last_diag_ms = now_ms;
     static char stats[1536];
     vTaskGetRunTimeStats(stats);
@@ -109,6 +112,9 @@ void setup() {
     setCpuFrequencyMhz(ptt::config::kCpuFrequencyMhz);
 
     auto cfg = M5.config();
+    // BtnPWR is unused; without this M5.update() polls the PMIC over I2C every ~4 ms
+    // (~1.1 ms at 240 MHz, ~1.85 ms at 80 MHz per call), dominating idle CPU load.
+    cfg.pmic_button = false;
     M5.begin(cfg);
     Serial.begin(115200);
     Serial.printf("[handset] Booting StickS3 Handset (CPU %u MHz)\n",
@@ -152,8 +158,10 @@ void loop() {
         return;
     }
 
+    PTT_PROF(begin_iteration());
     M5.update();
     const uint32_t now_ms = millis();
+    PTT_PROF(mark(ptt::diag::LoopSection::Update));
 
     if (M5.BtnA.wasPressed() || M5.BtnB.wasPressed()) {
         g_bridge_link->nudge();
@@ -266,6 +274,8 @@ void loop() {
         }
     }
 
+    PTT_PROF(mark(ptt::diag::LoopSection::Buttons));
+
     // 6. Advance timers (60 s cap, 10 s post-stop timeout, banner expiry) & check capture state.
     bool controller_capturing = false;
     if (ptt::MutexGuard lock(g_state_mutex); lock) {
@@ -285,6 +295,8 @@ void loop() {
             g_controller->on_capture_stopped(millis());
         }
     }
+
+    PTT_PROF(mark(ptt::diag::LoopSection::Tick));
 
     // 7. Update backlight idle sleep (15 s idle / 5 s BtnB wake), render UI, then play Chirp.
     ptt::UiFrame frame{};
@@ -312,16 +324,20 @@ void loop() {
         g_ui.render(frame);
     }
 
+    PTT_PROF(mark(ptt::diag::LoopSection::Ui));
+
     if (pending_chirp != ptt::ChirpKind::None) {
         g_audio->play_chirp(pending_chirp, muted);
     }
+    PTT_PROF(mark(ptt::diag::LoopSection::Chirp));
+
+    // Screen asleep and no audio in flight: poll buttons at 50 Hz instead of 200 Hz.
+    const bool deep_idle = !g_backlight.is_awake() && !g_audio->is_capturing();
+    PTT_PROF(end_iteration(deep_idle));
 
 #if PTT_POWER_DIAG
     log_power_diagnostics(millis());
 #endif
-
-    // Screen asleep and no audio in flight: poll buttons at 50 Hz instead of 200 Hz.
-    const bool deep_idle = !g_backlight.is_awake() && !g_audio->is_capturing();
     vTaskDelay(pdMS_TO_TICKS(deep_idle ? ptt::config::kMainLoopIdleTickMs
                                        : ptt::config::kMainLoopActiveTickMs));
 }
