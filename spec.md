@@ -1,227 +1,198 @@
 # M5Stack StickS3 – Trådlös Push-to-Talk (Specifikation)
 
-## 1. Översikt & Mål
-Bygga en dedikerad, trådlös "walkie-talkie" för röstdiktering med en **M5Stack StickS3** och en **MacBook (Apple Silicon)**. 
+> **Status:** Beslutsklar och verifierad (Fas 1 + Fas 2). Alla tekniska och UX-relaterade beslut är låsta via [Wayfinder: M5Stack StickS3 Wireless Push-to-Talk (Phase 1 & 2)](https://github.com/jnordlund/ptt-m5-diktamen/issues/1).  
+> **Domänordlista:** Se [GLOSSARY.md](./GLOSSARY.md) (**Handset**, **Bridge**, **Dictation Session**, **Chirp**).
 
-Användaren håller inne en fysisk knapp på StickS3 och pratar på **svenska eller engelska**. Ljudet spelas omedelbart in i enhetens PSRAM och strömmas över Wi-Fi till en lättviktig **Mac-brygga** som kör en förvärmd lokal tal-till-text-modell direkt i RAM, klistrar in texten vid markören utan att förstöra användarens urklipp, och skickar tillbaka den transkriberade texten som kvittens på StickS3:s skärm.
+---
+
+## 1. Översikt & Mål
+Bygga en dedikerad, trådlös "walkie-talkie" för svensk röstdiktering (inkl. svengelska fackord) mellan en **Handset** (M5Stack StickS3) och en lokal **Bridge** på macOS (Apple Silicon).
+
+Användaren håller inne `BtnA` på **Handset** och pratar. Ljudet spelas omedelbart in i enhetens PSRAM och strömmas över Wi-Fi/WebSocket till **Bridge**, som transkriberar talet direkt i RAM med den lokala GGUF-modellen `pianissimo-sv-Q8_0.gguf` på Apple Metal, klistrar in texten vid markören utan att förstöra användarens urklipp, och skickar tillbaka den transkriberade texten som visuell kvittens på **Handset**-skärmen.
 
 ### Designprinciper
-- **Zero-Loss Start:** Inspelning till StickS3:s 8 MB PSRAM startar inom millisekunder vid knapptryck – även om Wi-Fi håller på att vakna tappas aldrig första stavelsen.
-- **Ultralåg latens:** Ingen omväg via virtuella ljudkort eller realtidsuppspelning. Buffrat ljud skickas i full nätverkshastighet och transkriberas direkt i RAM med **Klang Pianissimo** på Apple Silicon (~50–150 ms efter släppt knapp).
-- **Noll konfiguration av IP-adresser:** Automatisk upptäckt på lokala nätverket via Bonjour / mDNS (`m5ptt.local`).
-- **Tydlig fysisk feedback:** Korta walkie-talkie-*chirps*, live ljudnivåmätare (VU-meter) och textkvittens på skärmen.
+- **Zero-Loss Start:** Inspelning till **Handset**:s `4 MB` PSRAM-ringbuffert startar inom <50 ms vid knapptryck – även om Wi-Fi/WebSocket återansluter tappas aldrig första stavelsen.
+- **Ultralåg latens:** Ingen omväg via virtuella ljudkort. Buffrat ljud spolas ikapp i burst över TCP (`TCP_NODELAY`) och transkriberas direkt i RAM via `transcribe.cpp` på Apple M5 Metal (~18 ms verifierat på varm 0.5 s-körning).
+- **Zero-Config Discovery:** Automatisk upptäckt på LAN via Bonjour/mDNS (`_m5ptt._tcp.local.`), med valfri fallback-IP i `secrets.h`.
+- **Tydlig fysisk feedback:** Korta walkie-talkie-**Chirps**, live VU-meter, radbruten svensk textkvittens (`åäö`) och avbryt-funktion.
+
+### Out of Scope (denna leverans)
+- Fas 3 Smart-läge på `BtnB` (LLM-städning, översättning, auto-`Enter`).
+- Fas 3 Deep Sleep och `BMI270` IMU *lyft-för-att-väcka*.
+- Helengelska dikteringslägen eller sekundär engelsk modell.
+- macOS menyrad-GUI (CLI/`launchd`-bakgrundsprocess räcker).
 
 ---
 
-## 2. Hårdvara & Miljö
+## 2. Hårdvara & Verifierad Miljö
 
-### Klient: M5Stack StickS3 (Modell K150)
-| Komponent | Specifikation | Notering för implementation |
+### Handset: M5Stack StickS3 (SKU `K150`)
+| Komponent | Specifikation | Verifierade detaljer |
 | :--- | :--- | :--- |
-| **SoC** | `ESP32-S3-PICO-1-N8R8` | Dual-core LX7 @ 240 MHz, 2.4 GHz Wi-Fi |
-| **Minne** | 8 MB Flash + **8 MB PSRAM** | 8 MB PSRAM rymmer >4 min okomprimerat 16 kHz mono PCM |
-| **Mikrofon & Codec** | MEMS-mick (~65 dB SNR) + `ES8311` | I2C `0x18`, I2S på `GPIO 14–18` (delas mellan mick & högtalare) |
-| **Högtalare & Förstärkare** | 8Ω 1W högtalare + `AW8737` | Amp styrs via `M5PM1` (`PYG3`). **Max 70 % volym på batteri** för att undvika brownout |
-| **Skärm** | 1.14" IPS LCD (`135 × 240`, `ST7789P3`) | Hanteras via `M5Unified` / `M5GFX` |
-| **Knappar** | `BtnA` (`GPIO 11`, fram), `BtnB` (`GPIO 12`, sida) | Båda ligger på RTC-kapabla GPIO-pinnar på ESP32-S3 och kan väcka enheten ur sleep |
-| **IMU** | `BMI270` 6-axlig rörelsesensor | Interrupt via `M5PM1` (`PYG4` -> `GPIO 13`), möjliggör *lyft-för-att-väcka* |
-| **Batteri & PMIC** | 250 mAh LiPo + `M5PM1` | Kräver aktiv strömsparstrategi när USB-C inte är inkopplad |
+| **SoC** | `ESP32-S3-PICO-1-N8R8` | Dual-core LX7 @ 240 MHz, 8 MB QIO Flash, 8 MB OPI PSRAM |
+| **USB-C Serial** | Espressif USB JTAG/serial | Verifierad port `/dev/cu.usbmodem1101` (`VID:PID=303A:1001`) |
+| **Mikrofon & Codec** | MEMS-mick (~65 dB SNR) + `ES8311` | I2C `0x18`, I2S `G14–G18` (**delas half-duplex** mellan mick & högtalare) |
+| **Högtalare & PA** | 8Ω 1W + `AW8737` | PA styrs via `M5PM1 PYG3`. **Volymtak `<= 178/255` (70 %)** på batteri; `M5.Speaker.end()` i vila |
+| **Skärm** | 1.14" IPS LCD (`135 × 240`, `ST7789P3`) | Stående porträttläge (`rotation = 0`), hanteras via `M5GFX@^0.3.1` |
+| **Knappar** | `BtnA` (`GPIO 11`, fram), `BtnB` (`GPIO 12`, sida) | Hanteras via `M5Unified@^0.3.1` |
+| **Batteri & PMIC** | 250 mAh LiPo + `M5PM1` (`0x6E`) | Laddstatus via `M5.Power.isCharging()` / `getBatteryLevel()` |
 
-### Värddator: MacBook
-- **Hårdvara:** Apple M5, 24 GB Unified Memory.
-- **OS:** macOS (kräver endast *Tillgänglighet / Accessibility*-behörighet för att kunna simulera `Cmd + V`).
+### Värddator: MacBook (Apple M5, 24 GB RAM)
+- **Installerade verktyg:** `cargo`, `cmake 4.5.1`, `platformio 6.2.0`, Xcode CLI Tools.
+- **Behörigheter i macOS:** **Tillgänglighet (Accessibility / TCC)** kopplad direkt till den kompilerade `ptt-bridge`-binären (för `CGEventPost` `Cmd+V`).
 
 ---
 
-## 3. Systemarkitektur (Väg 2 – Direkt i RAM)
+## 3. Systemarkitektur
 
 ```mermaid
 sequenceDiagram
     participant U as Användare
-    participant S3 as M5Stack StickS3 (PSRAM + Wi-Fi)
-    participant MB as Mac-brygga (WebSocket + Klang Pianissimo)
+    participant H as Handset (StickS3: Core 1 Audio/UI, Core 0 Net)
+    participant B as Bridge (Rust + transcribe.cpp Metal)
     participant OS as Aktivt fönster i macOS
 
-    U->>S3: Håller inne Knapp A (eller B)
-    S3->>S3: Spelar kort "chirp" -> startar Mic DMA till 8 MB PSRAM (Core 1)
-    S3->>MB: WS Connect (om ej uppkopplad) + JSON {"type": "start", "mode": "dictate"}
-    loop Medan knappen hålls inne
-        S3->>MB: Binära PCM-paket (16 kHz, 16-bit mono, spolar ikapp ur PSRAM i maxfart)
-        S3->>S3: Ritar röd "ON AIR" + live VU-meter på skärmen
+    U->>H: Håller inne BtnA
+    H->>H: Start-Chirp (35 ms, 880 Hz) -> Speaker.end() -> Mic.begin() (16 kHz)
+    H->>B: WS Connect (Authorization: Bearer <token>) + {"type":"start"}
+    loop Medan BtnA hålls inne (max 60 s)
+        H->>B: Binära PCM-ramar (40 ms = 1280 B, burst ur 4 MB PSRAM)
+        H->>H: Ritar röd "ON AIR", tid & live VU-meter (~30 FPS)
     end
-    U->>S3: Släpper knappen
-    S3->>S3: Stoppar mick, spelar kort "over"-klick, visar "Transkriberar..."
-    S3->>MB: JSON {"type": "stop"}
-    MB->>MB: Tystnads-/VAD-koll -> Transkriberar buffert med varm Klang Pianissimo i RAM
-    MB->>OS: Sparar urklipp -> skriver text -> skickar Cmd+V -> återställer urklipp
-    MB->>S3: JSON {"type": "result", "text": "...", "latency_ms": 85}
-    S3->>S3: Visar utskriven text + grön status i 4 sek
+    U->>H: Släpper BtnA
+    H->>H: Mic.end() -> Stop-Chirp (30 ms, 660 Hz) -> "Transkriberar..."
+    H->>B: {"type":"stop", "session_id": N}
+    B->>B: Längd- (>=250 ms) & RMS-koll -> varm pianissimo-sv-Q8_0.gguf (Metal)
+    B->>OS: Spara NSPasteboard -> skriv text -> Cmd+V -> 150 ms -> återställ NSPasteboard
+    B->>H: {"type":"result", "session_id": N, "text": "...", "latency_ms": 85}
+    H->>H: Visar grön kvittens + radbruten svensk text i 4 s
 ```
 
 ---
 
-## 4. Nätverks- & Kommunikationsprotokoll
+## 4. Nätverks- & Kommunikationsprotokoll (v1)
 
-### Upptäckt (Zero-Config)
-- **Bonjour / mDNS:** Mac-bryggan annonserar tjänsten `_m5ptt._tcp.local.` på port `8765` (och svarar på värdnamnet/mDNS-uppslaget).
-- Fallback: Möjlighet att ange fast IP i en `secrets.h` om man kör på gästnätverk där mDNS är blockerat.
+### Upptäckt & Autentisering
+- **mDNS / Bonjour:** **Bridge** annonserar `_m5ptt._tcp.local.` (defaultport `8765`, TXT `v=1`). **Handset** gör mDNS-uppslag med `3 s` timeout och faller tillbaka till valfri `FALLBACK_BRIDGE_HOST`/`PORT` i `secrets.h`. Vid bortfall re-körs mDNS.
+- **Wi-Fi-provisionering:** 2–3 kända Wi-Fi-nätverk (t.ex. hemma + mobil-hotspot) konfigureras i gitignored `firmware/include/secrets.h`.
+- **LAN-autentisering:** **Handset** skickar delad hemlig token som HTTP-header `Authorization: Bearer <token>` vid WebSocket-uppgradering (`webSocket.setExtraHeaders(...)`). **Bridge** (`tokio-tungstenite::accept_hdr_async`) jämför i konstant tid och avvisar fel/saknad token med HTTP `401 Unauthorized` före uppgradering. Ingen lokal TLS.
 
-### Transport: WebSocket (`ws://<host>:8765/ws`)
-WebSocket över TCP (med `TCP_NODELAY`) väljs framför rå UDP eftersom:
-1. Ljud som buffrats i PSRAM under Wi-Fi-uppvaknande kan skickas ikapp i en obruten burst utan tappade paket.
-2. Samma anslutning bär både binära ljudramar och dubbelriktade JSON-kontrollmeddelanden (start/stop/cancel/resultat).
+### Framing, Keepalive & Buffertgränser
+- **Ljudformat (Binary frames):** Rå `16 000 Hz`, `16-bit signed LE`, mono PCM.
+  - Chunk-storlek: **`40 ms` (`640 samples` = `1280 bytes`)** per binär WebSocket-ram med `TCP_NODELAY` (plus eventuell slatt vid `stop`).
+- **Keepalive:** WebSocket Ping/Pong var `15 s` (`3 s` timeout, 2 missar → reconnect).
+- **PSRAM-buffert & burst-ikappspolning:** `4 MB` cirkulär ringbuffert i PSRAM (~128 s kapacitet). Om **Handset** startar inspelning medan WebSocket återansluter buffrar Core 1 från millisekund 0; när `hello` mottas skickar Core 0 `start` och spolar ikapp buffrade `40 ms`-ramar i tät burst.
+- **Maxlängd per Dictation Session:** `60 s` (`1.92 MB`, kontrolleras i både **Handset** och **Bridge**). Når man taket skickar **Handset** automatiskt `stop` + dubbel-**Chirp**.
+- **Timeout efter `stop`:** Om **Bridge** inte kan nås inom `10 s` efter släppt knapp kastas sessionen lokalt med `"Ingen kontakt"` (så gammalt tal aldrig klistras in i fel fönster långt senare).
 
-### Ljudformat
-- **Sample rate:** `16 000 Hz` (native input för Klang Pianissimo / FastConformer-TDT – ingen omsampling behövs på Macen).
-- **Format:** `16-bit signed integer PCM (LE)`, Mono (`32 KB/sekund`).
-- **Chunk-storlek:** `1024 samples` (`2048 bytes` = 64 ms ljud per WebSocket binary frame).
-
-### Meddelandeschema (JSON + Binary)
-- **StickS3 -> Mac (Text):**
-  - Starta session:
-    ```json
-    {"type": "start", "session_id": 42, "mode": "dictate", "sample_rate": 16000, "battery_pct": 84}
-    ```
-    *(`mode`: `"dictate"` för Knapp A, `"smart"` för Knapp B)*
-  - Avsluta & transkribera:
-    ```json
-    {"type": "stop", "session_id": 42}
-    ```
-  - Avbryt utan att klistra in:
-    ```json
-    {"type": "cancel", "session_id": 42}
-    ```
-- **StickS3 -> Mac (Binary):** Råa `int16` PCM-bytes för aktiv session.
-- **Mac -> StickS3 (Text):**
-  - Redo / Status vid anslutning:
-    ```json
-    {"type": "hello", "model": "klang-pianissimo", "ready": true}
-    ```
-  - Färdig transkribering:
-    ```json
-    {"type": "result", "session_id": 42, "text": "Vi kör på väg två.", "latency_ms": 85}
-    ```
-  - Tomt / ignorerat klipp eller fel:
-    ```json
-    {"type": "empty", "session_id": 42, "reason": "silence"}
-    ```
+### JSON-meddelanden (Text frames)
+- **Bridge → Handset:**
+  - `{"type":"hello","v":1,"model":"pianissimo-sv-Q8_0","ready":true}`
+  - `{"type":"result","session_id":42,"text":"Hej världen.","latency_ms":85}`
+  - `{"type":"empty","session_id":42,"reason":"silence"|"too_short"|"blank"}`
+  - `{"type":"error","session_id":42,"code":"...","message":"..."}` *(valfritt `session_id` för anslutningsfel)*
+- **Handset → Bridge:**
+  - `{"type":"start","session_id":42,"sample_rate":16000,"battery_pct":84}`
+  - `{"type":"stop","session_id":42}`
+  - `{"type":"cancel","session_id":42}`
 
 ---
 
-## 5. StickS3 Firmware-specifikation
+## 5. Handset Firmware-specifikation (`firmware/`)
 
-### Utvecklingsmiljö
-- **Byggsystem:** PlatformIO (`espressif32`, Arduino-ramverk med PSRAM aktiverat).
-- **Bibliotek:** `M5Unified`, `M5GFX`, `Links2004/arduinoWebSockets` (eller ESP-IDF `esp_websocket_client`), `ESPmDNS`.
+### Toolchain & `platformio.ini` (Verifierad)
+- **Plattform:** `pioarduino/platform-espressif32` (Arduino Core 3.x / ESP-IDF 5.x) med `board = esp32-s3-devkitc-1`, `board_upload.flash_size = 8MB`, `board_build.arduino.partitions = default_8MB.csv`, `board_build.arduino.memory_type = qio_opi`.
+- **Flaggor:** `-DBOARD_HAS_PSRAM -DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1` *(ej `-mfix-esp32-psram-cache-issue`)*.
+- **Bibliotek:** `m5stack/M5Unified@^0.3.1`, `m5stack/M5GFX@^0.3.1`, `links2004/WebSockets@^2.6.1`.
 
-### Trådmodell (Dual-Core ESP32-S3)
-- **Core 1 (Realtid & UI):**
-  - Läser `BtnA` och `BtnB` med minimal latens.
-  - Sköter växling mellan `M5.Speaker` och `M5.Mic` (half-duplex så `ES8311` I2S-bussen aldrig krockar: alltid `M5.Speaker.end()` före `M5.Mic.begin()` och tvärtom).
-  - Spelar in DMA-buffertar från `M5.Mic` direkt in i en **4 MB cirkulär ringbuffert i PSRAM** (~2 minuters buffertmarginal).
-  - Beräknar RMS-amplitud för live VU-meter och uppdaterar skärmen i ~30 FPS.
-- **Core 0 (Wi-Fi & WebSocket):**
-  - Håller uppe Wi-Fi, mDNS-uppslag och WebSocket-klienten.
-  - Tömmer PSRAM-ringbufferten och skickar binära paket till Macen så snabbt förbindelsen tillåter.
+### Dual-Core Arkitektur & ES8311 Half-Duplex
+- **Core 1 (Audio & UI):** Kör `M5.update()`, LCD-rendering (~30 FPS), half-duplex Speaker/Mic-växling, och `M5.Mic.record(..., 16000)` i `20 ms`-steg (`320 samples`) rakt in i PSRAM-ringbufferten.
+- **Core 0 (Nätverk):** Äger Wi-Fi, mDNS och `WebSocketsClient` (ej trådsäker – både `loop()` och `sendBIN()` körs exklusivt på Core 0). Tömmer `1280 B`-ramar från ringbufferten.
+- **Strict Half-Duplex:** Töm alltid `isRecording()`/`isPlaying()` och anropa `M5.Speaker.end()` före `M5.Mic.begin()` och tvärtom. Lämna `M5.Speaker.end()` aktivt i vila så `AW8737` PA via `M5PM1 PYG3` är avstängd.
 
-### Interaktion & UX på StickS3
+### Skärm-UX (`135 × 240`, porträtt `rotation = 0`)
+- **Fast topplist (~24 px):** Anslutningsprick (grön = redo, gul = ansluter, röd = offline), tyst-ikon (vid mute), batteriprocent (röd `< 15 %`) + laddikon vid USB-C.
+- **5 huvudlägen:**
+  1. **Idle:** `REDO` / `ANSLUTER...`. Backlight släcks efter `15 s` inaktivitet (även på USB-C).
+  2. **ON AIR:** Röd ram + `ON AIR`, tidräknare (`00:04 / 60s`), live **VU-meter** (~30 FPS) + gul `BUFFRAR`-badge om Wi-Fi håller på att återansluta.
+  3. **Transcribing:** `"Transkriberar..."`.
+  4. **Result:** Grön bock + `latency_ms` + radbruten svensk text (`M5GFX` UTF-8-typsnitt med `åäö`, klipps med `...` efter ~5–6 rader) i `4 s`.
+  5. **Empty / Cancelled / Error:** `"Tystnad"`, `"Avbruten"`, `"Ingen kontakt"` eller felkod i `1.5–2 s`.
 
-| Input | Funktion | Ljud & Skärm |
-| :--- | :--- | :--- |
-| **Håll inne `BtnA` (fram)** | **Standarddiktering** (SV/EN auto) | Kort stigande *chirp* -> Röd **ON AIR**-ram, tidräknare & live vågform |
-| **Håll inne `BtnB` (sida)** | **Smart-läge** (konfigurerbart: t.ex. AI-städning, översätt till engelska, eller fast språk) | Kort dubbel-*chirp* -> Blå **SMART**-ram & live vågform |
-| **Klicka på motsatt knapp under inspelning** | **Avbryt (`cancel`)** pågående diktering | Fallande "avbruten"-ton -> Gul `"Avbruten"` i 1 sek, inget klistras in |
-| **Släpp aktiv knapp** | **Skicka & transkribera** | Litet diskret *"over"*-klick -> `"Transkriberar..."` -> Grön vy med utskriven text i 4 sek |
-| **Dubbelklick `BtnB` (i vila)** | Växla ljudfeedback **På / Tyst läge** | Visar ljudikon På/Av på skärmen |
-
-### Batteri- & Strömsparstrategi (250 mAh)
-1. **Aktiv (0–15 sek efter interaktion):** Skärm tänd, WebSocket öppen, 0 ms starttid.
-2. **Skrivbords-standby (15 sek – 10 min):** Skärmens backlight stängs av, Wi-Fi går ner i `WIFI_PS_MIN_MODEM` (Modem Sleep). Drar lite ström men behåller Wi-Fi-länken; inspelning och sändning startar på <30 ms. *(Om USB-C sitter i stannar enheten i detta läge istället för att sova djupare).*
-3. **Djupare vila (>10 min på batteri):** Light/Deep Sleep med GPIO-väckning på `BtnA` (`GPIO 11`) och `BtnB` (`GPIO 12`). Vid knapptryck startar PSRAM-inspelningen direkt vid uppvaknande medan Wi-Fi återansluter i bakgrunden.
-4. *(Fas 3-bonus – "Pick-up to Wake"):* Konfigurera `BMI270` IMU-interrupt via `M5PM1` så att StickS3 för-väcker Wi-Fi redan när du lyfter upp den från skrivbordet, innan tummen ens tryckt på knappen.
-
----
-
-## 6. Mac-brygga (Specifikation)
-
-### Teknikstack
-- **Språk & Paketstyrning:** Python 3.12+ med `uv` (alternativt Rust med `transcribe-cpp`-craten).
-- **Server & Nätverk:** `websockets` / `aiohttp` + `zeroconf` (för mDNS `_m5ptt._tcp.local.`).
-- **Inferensmotor:** **`handy-computer/transcribe.cpp`** (`ggml` med **Apple Metal GPU-acceleration**) via dess officiella Python-/C-API (`include/transcribe.h` / `bindings/python`). Ingen PyTorch, NeMo eller MLX behövs.
-- **macOS-integration:** `pyobjc-framework-Quartz` & `pyobjc-framework-Cocoa` (för `CGEvent` tangentbordssimulering och `NSPasteboard`).
-
-### Transkriberingsmodell: Klang Pianissimo (`pianissimo-sv-Q8_0.gguf`)
-Bryggan laddar direkt den befintliga GGUF-modellen från hårddisken (noll nätverksanrop eller konverteringar):
-
-- **Sökväg på disk:**
-  ```toml
-  model_path = "/Users/jnordlund/Library/Application Support/com.pais.handy/models/pianissimo-sv-Q8_0.gguf"
-  language = "sv"
-  ```
-- **Format & Arkitektur:** `Q8_0`-kvantiserad GGUF (~740 MB) av Klang AI:s **Pianissimo** (~600M FastConformer-TDT / Parakeet v3-arkitektur), byggd för `transcribe.cpp` (`ggml`).
-- **Egenskaper:**
-  - Körs direkt på Apple M5 GPU via `ggml-metal`.
-  - Producerar direkt färdigformaterad text med stor bokstav och skiljetecken.
-  - Betydligt snabbare än autoregressiva Whisper-modeller och utan Whispers klassiska tystnadshallucinationer.
-  - Förväntad svarstid på Apple M5: **~40–100 ms** för ett normalt uttalande.
-- **Förvärmning & Direkt-i-RAM:** `transcribe.cpp`-kontexten initieras en gång vid uppstart och varmkörs med `0.5 s` tystnad. Ljudbufferten (`16 kHz` PCM `float32`, konverterad i minnet från StickS3:s `int16`-ström) skickas direkt in i C-API:t utan temporära WAV-filer på disk.
-
-### Tystnadsskydd
-Även om FastConformer-TDT/Pianissimo är mycket mer motståndskraftig mot tystnadshallucinationer än Whisper kontrollerar bryggan innan inferens:
-1. **Minimilängd:** Klipp kortare än `250 ms` ignoreras (oavsiktliga knapptryck).
-2. **Energi / VAD:** Om RMS-energin visar att ingen pratade returneras `{"type": "empty", "reason": "silence"}` direkt utan att klistra in något.
-
-### Urklippsbevarande Inklistring (Clipboard-Safe Paste)
-För att klistra in text omedelbart i valfri app (VS Code, Terminal, Slack, webbläsare) utan att skriva tecken-för-tecken och utan att sabba användarens urklipp:
-1. Läs och spara samtliga items/typer på `NSPasteboard.generalPasteboard()` (så även kopierade bilder/rik text bevaras).
-2. Skriv den transkriberade strängen till `NSPasteboard` (med valfritt mellanslag i slutet om man dikterar flera meningar i rad).
-3. Posta `Cmd + V` key-down / key-up via `Quartz.CGEventCreateKeyboardEvent`.
-4. Vänta `150 ms` så mål-appen hinner läsa urklippet och återställ sedan det ursprungliga `NSPasteboard`-innehållet.
-
-### Smart-läge (`BtnB`)
-Konfigurerbart beteende i `config.toml` när användaren håller inne sidoknappen (`mode = "smart"`), t.ex. ett av följande:
-- **Klistra in + skicka (`Enter`):** Perfekt när man pratar direkt med AI-agenter, terminalen eller chattfönster (prata -> släpp -> klistrar in och skickar direkt!).
-- **LLM-städning / Översättning:** Skicka Pianissimo-transkriberingen genom en snabb lokal eller valfri LLM-endpoint för att t.ex. översätta till ren engelska, ta bort utfyllnadsord eller formatera om texten.
+### Chirps & Knappschema
+- **Volym:** `140/255` (~55 %, säkert under batteritaket `178/255` = 70 %).
+  - **Start-Chirp:** `35 ms` @ `880 Hz` → `Speaker.end()` → `Mic.begin()` (<50 ms total växling).
+  - **Stop-Chirp:** `30 ms` @ `660 Hz` direkt efter `Mic.end()`.
+  - **Cancel-Chirp:** Fallande 2-ton (`660 Hz` `35 ms` → `440 Hz` `45 ms`).
+  - **Fel / 60 s-tak:** Dubbel-pip @ `520 Hz`.
+- **Knappar:**
+  - **Håll inne `BtnA`:** Push-to-Talk (**Dictation Session**).
+  - **Tryck `BtnB` *under* inspelning:** **Avbryt (`cancel`)** – kastar buffert, skickar `cancel`, spelar Cancel-**Chirp**, visar `"Avbruten"`, ignorerar `BtnA` tills släppt.
+  - **Dubbelklick `BtnB` i vila:** Växla **Chirp**-ljud På/Tyst (sparas i NVS/`Preferences`).
+  - **Enkelklick `BtnB` i vila:** Väck skärmen i `5 s` för att kolla batteri och **Bridge**-status.
 
 ---
 
-## 7. Föreslagen Projektstruktur
+## 6. Bridge-specifikation (`bridge/`)
+
+### Teknikstack (Rust)
+- **Språk:** **Rust** (en enda nativ Mach-O-binär `ptt-bridge` → egen macOS Accessibility TCC-post och enkel `launchd`-drift).
+- **Inferens:** `transcribe-cpp = { version = "0.6", features = ["metal"] }` (`handy-computer/transcribe.cpp` på Apple Metal).
+- **WebSocket & Async:** `tokio` + `tokio-tungstenite`.
+- **mDNS:** `mdns-sd` (eller `dns-sd-native`) för `_m5ptt._tcp.local.`.
+- **macOS Paste & Clipboard:** `objc2-app-kit` + `objc2-foundation` (`NSPasteboard`) samt `core-graphics` (`CGEventPost(HID)` + `AXIsProcessTrusted` vid start).
+
+### Transkribering, Filter & Samtidighet
+- **Modell:** `/Users/jnordlund/Library/Application Support/com.pais.handy/models/pianissimo-sv-Q8_0.gguf` laddas en gång vid start (`Model::load`), förvärms med `0.5 s` tystnad, och körs med `RunOptions { language: Some("sv".into()), .. }`.
+- **Tystnads- & kortklippsfilter:** Avvisa klipp kortare än `min_duration_ms = 250` (`too_short`) eller under normaliserad RMS-tröskel `min_rms = 0.005` (`silence`, kalibreras mot fysiska StickS3). Rör aldrig urklippet om Pianissimo returnerar tomt/whitespace (`blank`).
+- **Samtidighet:** En aktiv **Handset**-anslutning åt gången (ny giltig anslutning ersätter en gammal hängande). **Dictation Sessions** serialiseras i en kö så snabba knapptryck i rad aldrig tappar tal eller krockar vid urklippsåterställning.
+
+### Urklippsbevarande Inklistring (`Cmd+V`)
+1. Läs och spara samtliga `NSPasteboardItem` (alla UTI-typer och rå `NSData` så bilder/rik text/filer bevaras).
+2. Skriv transkriberad text som UTF-8 (`trailing_space = false` som default, konfigurerbart).
+3. Skicka `Cmd+V` (keycode `0x09` + Command-flagga) via `CGEventPost(HID)`.
+4. Vänta `restore_delay_ms = 150` (konfigurerbart) och återställ ursprungligt `NSPasteboard`.
+
+### Konfiguration & `launchd`
+- Default sökväg: `~/.config/ptt-m5-diktamen/config.toml` (överskrivbar med `--config <path>`).
+- Skeppas med `launchd`-mall (`~/Library/LaunchAgents/se.jnordlund.ptt-bridge.plist`) med loggning till `~/Library/Logs/ptt-bridge.log`.
+
+---
+
+## 7. Projektstruktur
 
 ```text
-m5stack/
-├── spec.md                  # Denna specifikation
-├── bridge/                  # Mac-bryggan (Python + uv + Klang Pianissimo)
-│   ├── pyproject.toml
-│   ├── config.toml          # Sökväg till lokal Pianissimo-modell, Smart-knappens beteende
-│   └── src/m5ptt_bridge/
-│       ├── server.py        # WebSocket-server + Bonjour/mDNS (_m5ptt._tcp.local.)
-│       ├── transcriber.py   # Förvärmd lokal Klang Pianissimo + tystnadsfilter
-│       └── paster.py        # Urklippsbevarande Cmd+V via macOS Quartz/Cocoa
-└── firmware/                # M5Stack StickS3 firmware (PlatformIO)
-    ├── platformio.ini       # ESP32-S3-PICO-1-N8R8 med 8 MB PSRAM
+ptt-m5-diktamen/
+├── AGENTS.md
+├── GLOSSARY.md
+├── spec.md                  # Denna beslutsklara specifikation
+├── docs/agents/             # Issue tracker, triage labels & domain docs
+├── bridge/                  # Rust-projekt (ptt-bridge)
+│   ├── Cargo.toml
+│   ├── config.example.toml
+│   ├── launchd/se.jnordlund.ptt-bridge.plist
+│   └── src/
+│       ├── main.rs          # CLI, config, AXIsProcessTrusted & uppstart
+│       ├── config.rs        # config.toml-laddare
+│       ├── protocol.rs      # v1 JSON-meddelanden & validering
+│       ├── server.rs        # tokio-tungstenite WS + Bearer auth + mDNS
+│       ├── transcriber.rs   # Varm transcribe-cpp (Metal) + längd/RMS-filter
+│       └── paster.rs        # Multi-type NSPasteboard save/restore + CGEvent Cmd+V
+└── firmware/                # PlatformIO-projekt (M5Stack StickS3)
+    ├── platformio.ini       # pioarduino + M5Unified@^0.3.1 + WebSockets@^2.6.1
     ├── include/
-    │   └── config.h         # Wi-Fi SSID/lösenord (gitignored secrets.h) & buffertstorlek
+    │   ├── config.h         # Konstanter, UX-tider & buffertstorlek
+    │   └── secrets.example.h # Mall för Wi-Fi-lista, token & fallback-IP
     └── src/
-        ├── main.cpp         # Tillståndsmaskin, knappar & strömspar
-        ├── audio.cpp        # ES8311 Mic/Speaker växling, chirps & PSRAM-ringbuffert
-        ├── net.cpp          # Wi-Fi, mDNS-uppslag & WebSocket-klient (Core 0)
-        └── ui.cpp           # 135x240 skärm-UI: ON AIR, VU-meter, textkvittens, batteri
+        ├── main.cpp         # Tillståndsmaskin, BtnA/BtnB & FreeRTOS-tasks
+        ├── audio.cpp        # ES8311 half-duplex, Chirps & 4 MB PSRAM-ringbuffert
+        ├── net.cpp          # Core 0: Wi-Fi, mDNS, WebSocket & burst-flush
+        └── ui.cpp           # 135x240 porträtt-UI: topplist, ON AIR, VU, åäö-preview
 ```
 
 ---
 
-## 8. Implementationsplan (Faser)
-
-### Fas 1: End-to-End MVP (Första fungerande walkie-talkie!)
-1. Sätta upp `bridge/` med `transcribe.cpp` (Metal), mDNS-annonsering, WebSocket-mottagare, förvärmd `pianissimo-sv-Q8_0.gguf` och urklippsbevarande inklistring.
-2. Sätta upp `firmware/` i PlatformIO för StickS3: Wi-Fi + mDNS, `BtnA` push-to-talk, `M5.Mic` -> PSRAM-ringbuffert -> WebSocket, samt enkel skärmstatus + textkvittens tillbaka på skärmen.
-3. Verifiera med StickS3 över USB/Wi-Fi att diktering klistras in vid markören på <200 ms.
-
-### Fas 2: Walkie-Talkie-känsla & UX-polish
-1. Half-duplex ljud-*chirps* via `M5.Speaker` (med <= 70 % volymspärr på batteri) + dubbelklick på `BtnB` för tyst läge.
-2. Snyggt `135 × 240`-gränssnitt med mjuk VU-meter, batteriindikator, Wi-Fi/Mac-kopplingsstatus och ordbrytning på textkvittensen.
-3. Avbryt-funktion (tryck på den andra knappen under inspelning) och VAD/tystnadsfilter i bryggan.
-
-### Fas 3: Smart-knapp & Batterioptimering
-1. Koppla `BtnB` (`mode = "smart"`), t.ex. *"Prata svenska -> klistra in på engelska"* eller *"Klistra in + tryck Enter"*.
-2. Skärmsläckning + Wi-Fi Modem Sleep vid inaktivitet, Light/Deep Sleep med GPIO-väckning (`GPIO 11/12`), samt valfri *lyft-för-att-väcka* via `BMI270` IMU.
+## 8. Öppna kalibreringspunkter vid implementation
+Dessa två värden har fungerande defaults i specen men trimmas empiriskt när första live-strömmen körs på den fysiska enheten:
+- Exakt `min_rms`-tröskel mot StickS3:s MEMS-mikrofon i vanlig rumsmiljö (default `0.005`).
+- Wi-Fi Modem Sleep idle-tider och faktisk batteriförbrukning på 250 mAh-batteriet.
