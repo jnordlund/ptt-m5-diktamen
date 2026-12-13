@@ -23,6 +23,22 @@ private:
     uint32_t idle_since_ms_ = 0;
 };
 
+// Turns the Wi-Fi radio fully off after a long stretch without user activity, and back on
+// at the next button press. Dictation still works from sleep: audio buffers in PSRAM
+// while Wi-Fi and the Bridge link come back.
+class RadioSleepPolicy {
+public:
+    explicit RadioSleepPolicy(uint32_t sleep_after_idle_ms);
+
+    void on_activity(uint32_t now_ms);
+    // quiescent: no Dictation Session, result, or queued control message in flight.
+    bool should_sleep(bool quiescent, uint32_t now_ms) const;
+
+private:
+    uint32_t sleep_after_idle_ms_;
+    uint32_t last_activity_ms_ = 0;
+};
+
 // Exponential retry delay for Wi-Fi reconnects and Bridge rediscovery, so an absent
 // network or sleeping Bridge does not keep the radio busy every couple of seconds.
 // Delays double from initial_ms up to max_ms; reset() after a successful connect

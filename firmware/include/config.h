@@ -34,7 +34,8 @@ inline constexpr uint32_t kMdnsLookupTimeoutMs = 3000;
 inline constexpr uint16_t kDefaultBridgePort = 8765;
 inline constexpr const char* kBridgeWsPath = "/ws";
 
-inline constexpr uint32_t kWsHeartbeatIntervalMs = 15000;
+// Each ping wakes the radio out of modem sleep; 45 s keeps a dead Bridge detectable in < 1 min.
+inline constexpr uint32_t kWsHeartbeatIntervalMs = 45000;
 inline constexpr uint32_t kWsHeartbeatTimeoutMs = 3000;
 inline constexpr uint8_t kWsHeartbeatDisconnectCount = 2;
 inline constexpr uint32_t kWsReconnectIntervalMs = 2000;
@@ -49,6 +50,14 @@ inline constexpr uint32_t kMainLoopIdleTickMs = 20;        // main loop while sc
 inline constexpr uint32_t kRediscoveryBackoffMaxMs = 30000; // Bridge mDNS retry cap (starts at kWsReconnectIntervalMs)
 inline constexpr uint32_t kWifiRetryInitialMs = 1000;
 inline constexpr uint32_t kWifiRetryBackoffMaxMs = 60000;
+// Wi-Fi off after 20 min without button presses (override with -DPTT_RADIO_SLEEP_AFTER_IDLE_MS for testing).
+#ifdef PTT_RADIO_SLEEP_AFTER_IDLE_MS
+inline constexpr uint32_t kRadioSleepAfterIdleMs = PTT_RADIO_SLEEP_AFTER_IDLE_MS;
+#else
+inline constexpr uint32_t kRadioSleepAfterIdleMs = 20U * 60U * 1000U;
+#endif
+inline constexpr uint32_t kRadioSleepPollMs = 100;          // net task tick while Wi-Fi is off
+inline constexpr uint32_t kFastReconnectTimeoutMs = 3000;   // direct rejoin of last AP before falling back to a scan
 inline constexpr uint32_t kPowerDiagIntervalMs = 10000;    // only with -DPTT_POWER_DIAG=1
 
 // UI & backlight timing

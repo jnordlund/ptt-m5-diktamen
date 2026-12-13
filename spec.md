@@ -80,7 +80,8 @@ sequenceDiagram
 ### Framing, Keepalive & Buffertgränser
 - **Ljudformat (Binary frames):** Rå `16 000 Hz`, `16-bit signed LE`, mono PCM.
   - Chunk-storlek: **`40 ms` (`640 samples` = `1280 bytes`)** per binär WebSocket-ram med `TCP_NODELAY` (plus eventuell slatt vid `stop`).
-- **Keepalive:** WebSocket Ping/Pong var `15 s` (`3 s` timeout, 2 missar → reconnect).
+- **Keepalive:** WebSocket Ping/Pong var `45 s` (`3 s` timeout, 2 missar → reconnect). Varje ping väcker radion ur Modem Sleep, så intervallet hålls glest.
+- **Radio-vila:** Efter `20 min` utan knapptryck (och utan pågående session eller köade meddelanden) stängs Wi-Fi av helt. Nästa BtnA/BtnB-tryck slår på det igen och återansluter direkt till senaste AP (känd kanal/BSSID, uppmätt `~1.25 s`) och senaste **Bridge**-adress utan mDNS. Inspelning startar omedelbart och buffras i PSRAM medan länken kommer tillbaka.
 - **PSRAM-buffert & burst-ikappspolning:** `4 MB` cirkulär ringbuffert i PSRAM (~128 s kapacitet). Om **Handset** startar inspelning medan WebSocket återansluter buffrar Core 1 från millisekund 0; när `hello` mottas skickar Core 0 `start` och spolar ikapp buffrade `40 ms`-ramar i tät burst.
 - **Maxlängd per Dictation Session:** `60 s` (`1.92 MB`, kontrolleras i både **Handset** och **Bridge**). Når man taket skickar **Handset** automatiskt `stop` + dubbel-**Chirp**.
 - **Timeout efter `stop`:** Om **Bridge** inte kan nås inom `10 s` efter släppt knapp kastas sessionen lokalt med `"Ingen kontakt"` (så gammalt tal aldrig klistras in i fel fönster långt senare).
