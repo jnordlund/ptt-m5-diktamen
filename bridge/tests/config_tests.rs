@@ -9,7 +9,7 @@ fn parses_minimal_config_with_spec_defaults() {
     assert_eq!(cfg.auth_token, "super-secret-token");
     assert_eq!(cfg.language, "sv");
     assert_eq!(cfg.min_duration_ms, 250);
-    assert!((cfg.min_rms - 0.005).abs() < f32::EPSILON);
+    assert!((cfg.min_rms - 0.06).abs() < f32::EPSILON);
     assert_eq!(cfg.max_duration_s, 60);
     assert_eq!(cfg.restore_delay_ms, 150);
     assert!(!cfg.trailing_space);

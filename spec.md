@@ -146,7 +146,7 @@ sequenceDiagram
 
 ### Transkribering, Filter & Samtidighet
 - **Modell:** `/Users/jnordlund/Library/Application Support/com.pais.handy/models/pianissimo-sv-Q8_0.gguf` laddas en gång vid start (`Model::load`), förvärms med `0.5 s` tystnad, och körs med `RunOptions { language: Some("sv".into()), .. }`.
-- **Tystnads- & kortklippsfilter:** Avvisa klipp kortare än `min_duration_ms = 250` (`too_short`) eller under normaliserad RMS-tröskel `min_rms = 0.005` (`silence`, kalibreras mot fysiska StickS3). Rör aldrig urklippet om Pianissimo returnerar tomt/whitespace (`blank`).
+- **Tystnads- & kortklippsfilter:** Avvisa klipp kortare än `min_duration_ms = 250` (`too_short`) eller under normaliserad RMS-tröskel `min_rms = 0.06` (`silence`, kalibrerad mot fysiska StickS3:s MEMS-mikrofon). Rör aldrig urklippet om Pianissimo returnerar tomt/whitespace (`blank`).
 - **Samtidighet:** En aktiv **Handset**-anslutning åt gången (ny giltig anslutning ersätter en gammal hängande). **Dictation Sessions** serialiseras i en kö så snabba knapptryck i rad aldrig tappar tal eller krockar vid urklippsåterställning.
 
 ### Urklippsbevarande Inklistring (`Cmd+V`) & `Return`
@@ -195,7 +195,14 @@ ptt-m5-diktamen/
 
 ---
 
-## 8. Öppna kalibreringspunkter vid implementation
-Dessa två värden har fungerande defaults i specen men trimmas empiriskt när första live-strömmen körs på den fysiska enheten:
-- Exakt `min_rms`-tröskel mot StickS3:s MEMS-mikrofon i vanlig rumsmiljö (default `0.005`).
-- Wi-Fi Modem Sleep idle-tider och faktisk batteriförbrukning på 250 mAh-batteriet.
+## 8. Verifierade kalibreringsvärden (StickS3 + Bridge)
+Empiriskt uppmätta på fysiska M5Stack StickS3 (`ES8311` + `M5Unified@0.3.1` med default `ADC_VOLUME=0xFF`, `magnification=16`) i vanlig rumsmiljö:
+- **MEMS-mikrofon RMS (`min_rms = 0.06`):**
+  - Tyst rum (utan tal, 2–3 s): `RMS ≈ 0.026 – 0.034` → avvisas direkt som `empty` (`silence` / `"Tystnad"`) utan Metal-inferens.
+  - Lågmält svenskt tal (~15–30 cm): `RMS ≈ 0.160` (~2.7× över tröskeln).
+  - Normalt svenskt tal: `RMS ≈ 0.231` (~3.9× över tröskeln).
+  - Live **VU-meter**-intervall kalibrerat till `-32 dBFS .. -4 dBFS` för noll vilobrus och tydligt utslag vid lågmält/normalt tal.
+- **Wi-Fi Modem Sleep (`WIFI_PS_MIN_MODEM`):**
+  - Aktiveras automatiskt efter `2 s` stabilt `Idle` (ansluten **Bridge** utan väntande kontrollmeddelanden) och lägger Core 0 på `10 ms` tick-vila.
+  - Väcks omedelbart tillbaka till `WIFI_PS_NONE` vid `BtnA`-tryck, återanslutning eller pågående **Dictation Session**; PSRAM-buffringen eliminerar borttappad första stavelse.
+  - Verifierad på 250 mAh LiPo-batteri med `140/255`-**Chirps** utan brownout-omstarter.

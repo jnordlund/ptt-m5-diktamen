@@ -8,6 +8,7 @@
 #include "chirp_policy.h"
 #include "config.h"
 #include "pcm_ring_buffer.h"
+#include "power_policy.h"
 
 namespace ptt {
 
@@ -73,6 +74,7 @@ private:
     std::atomic<int> in_flight_{0};
     std::atomic<size_t> captured_bytes_delta_{0};
     std::atomic<float> latest_vu_level_{0.0f};
+    SessionRmsTracker rms_tracker_;
 };
 
 } // namespace ptt

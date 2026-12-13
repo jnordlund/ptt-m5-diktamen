@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <ESPmDNS.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
 
 #include "config.h"
 #include "mutex_guard.h"
@@ -32,6 +33,7 @@ BridgeLink::BridgeLink(SessionController& controller,
     : controller_(controller),
       ring_(ring),
       state_mutex_(state_mutex),
+      power_policy_(config::kWifiModemSleepGraceMs),
       auth_header_(std::string("Authorization: Bearer ") + secrets::kBridgeAuthToken) {}
 
 bool BridgeLink::start() {
@@ -68,6 +70,7 @@ void BridgeLink::task_entry(void* param) {
 void BridgeLink::run_loop() {
     while (true) {
         if (!ensure_wifi_connected()) {
+            update_wifi_power_mode(false);
             if (ws_configured_) {
                 ws_.disconnect();
                 ws_configured_ = false;
@@ -82,6 +85,7 @@ void BridgeLink::run_loop() {
         }
 
         if (needs_rediscovery_) {
+            update_wifi_power_mode(true);
             const uint32_t now_ms = millis();
             if (static_cast<int32_t>(now_ms - next_discovery_ms_) >= 0) {
                 std::string host;
@@ -120,8 +124,32 @@ void BridgeLink::run_loop() {
             }
         }
 
+        update_wifi_power_mode(true);
         flush_outbound();
-        vTaskDelay(1);
+        vTaskDelay(applied_power_mode_ == WifiPowerMode::MinModemSleep ? pdMS_TO_TICKS(10) : 1);
+    }
+}
+
+void BridgeLink::update_wifi_power_mode(bool wifi_connected) {
+    bool idle_ready = false;
+    if (wifi_connected && ws_.isConnected()) {
+        if (MutexGuard lock(state_mutex_); lock) {
+            idle_ready = controller_.is_idle_for_power_save();
+        }
+    }
+
+    const WifiPowerMode desired = power_policy_.evaluate(wifi_connected, idle_ready, millis());
+    if (desired == applied_power_mode_) {
+        return;
+    }
+
+    const wifi_ps_type_t ps_type =
+        (desired == WifiPowerMode::MinModemSleep) ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE;
+    if (esp_wifi_set_ps(ps_type) == ESP_OK) {
+        applied_power_mode_ = desired;
+        Serial.printf("[net] Wi-Fi power mode -> %s\n",
+                      desired == WifiPowerMode::MinModemSleep ? "WIFI_PS_MIN_MODEM"
+                                                              : "WIFI_PS_NONE");
     }
 }
 

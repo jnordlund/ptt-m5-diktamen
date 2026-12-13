@@ -62,15 +62,15 @@ void test_vu_level_maps_silence_speech_and_clipping_and_smooths_decay() {
     TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.0f,
                              ptt::compute_vu_level(silence.data(), silence.size()));
 
-    // Quiet floor (~ -60 dBFS, amplitude 32) stays at 0
-    std::vector<int16_t> floor_noise(320, 32);
+    // Quiet StickS3 MEMS room floor (~ -34 dBFS, amplitude ~650 -> rms ~0.020) stays at 0
+    std::vector<int16_t> floor_noise(320, 650);
     TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f,
                              ptt::compute_vu_level(floor_noise.data(), floor_noise.size()));
 
-    // Normal speech (~ -20 dBFS, amplitude ~3277 -> rms 0.10) lands comfortably mid-bar
-    std::vector<int16_t> speech(320, 3277);
+    // Soft-to-normal StickS3 speech (~ -16 dBFS, amplitude ~5243 -> rms 0.16) lands mid-bar
+    std::vector<int16_t> speech(320, 5243);
     const float speech_vu = ptt::compute_vu_level(speech.data(), speech.size());
-    TEST_ASSERT_TRUE(speech_vu > 0.45f && speech_vu < 0.85f);
+    TEST_ASSERT_TRUE(speech_vu > 0.45f && speech_vu < 0.75f);
 
     // Loud speech / clipping (~ 0 dBFS) saturates at 1.0
     std::vector<int16_t> loud(320, 32767);

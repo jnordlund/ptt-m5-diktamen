@@ -83,6 +83,10 @@ public:
 
     bool is_capturing() const { return state_ == State::Capturing; }
     bool is_bridge_ready() const { return bridge_ready_; }
+    bool is_idle_for_power_save() const {
+        return state_ == State::Idle && bridge_ready_ && !pending_enter_ &&
+               !pending_cancel_session_id_.has_value();
+    }
     uint64_t active_session_id() const { return session_id_; }
     UiSnapshot ui_snapshot(uint32_t now_ms) const;
 

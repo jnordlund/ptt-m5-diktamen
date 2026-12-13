@@ -129,6 +129,7 @@ bool HandsetAudio::start_capture(bool muted) {
 
     captured_bytes_delta_.store(0, std::memory_order_relaxed);
     latest_vu_level_.store(0.0f, std::memory_order_release);
+    rms_tracker_.reset();
     capturing_.store(true, std::memory_order_release);
 
     const bool first_ok = queue_dma_buffer(dma_buffers_[0], false);
@@ -156,6 +157,15 @@ void HandsetAudio::stop_capture() {
     while (in_flight_.load(std::memory_order_acquire) > 0 &&
            static_cast<int32_t>(xTaskGetTickCount() - deadline) < 0) {
         vTaskDelay(1);
+    }
+
+    if (rms_tracker_.sample_count() > 0) {
+        const unsigned duration_ms = static_cast<unsigned>(
+            (rms_tracker_.sample_count() * 1000U) / config::kSampleRateHz);
+        Serial.printf("[audio] Session RMS=%.5f (samples=%u, duration=%u ms)\n",
+                      static_cast<double>(rms_tracker_.rms()),
+                      static_cast<unsigned>(rms_tracker_.sample_count()),
+                      duration_ms);
     }
 
     arbiter_.exit_mic_mode();
@@ -196,6 +206,7 @@ void HandsetAudio::on_buffer_released(int16_t* samples, size_t sample_count) {
         const size_t bytes = sample_count * config::kBytesPerSample;
         const size_t written = ring_->write(reinterpret_cast<const uint8_t*>(samples), bytes);
         captured_bytes_delta_.fetch_add(written, std::memory_order_acq_rel);
+        rms_tracker_.add_samples(samples, sample_count);
         latest_vu_level_.store(compute_vu_level(samples, sample_count),
                                std::memory_order_release);
     }

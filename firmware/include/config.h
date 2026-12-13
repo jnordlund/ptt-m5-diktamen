@@ -38,6 +38,7 @@ inline constexpr uint32_t kWsHeartbeatIntervalMs = 15000;
 inline constexpr uint32_t kWsHeartbeatTimeoutMs = 3000;
 inline constexpr uint8_t kWsHeartbeatDisconnectCount = 2;
 inline constexpr uint32_t kWsReconnectIntervalMs = 2000;
+inline constexpr uint32_t kWifiModemSleepGraceMs = 2000;
 
 // UI & backlight timing
 inline constexpr uint32_t kResultDisplayMs = 4000;

@@ -11,6 +11,7 @@
 #include <string>
 
 #include "pcm_ring_buffer.h"
+#include "power_policy.h"
 #include "session_controller.h"
 
 namespace ptt {
@@ -35,6 +36,7 @@ private:
     void trigger_rediscovery(uint32_t now_ms);
     void handle_ws_event(WStype_t type, uint8_t* payload, size_t length);
     void flush_outbound();
+    void update_wifi_power_mode(bool wifi_connected);
 
     SessionController& controller_;
     PcmRingBuffer& ring_;
@@ -51,6 +53,8 @@ private:
     uint32_t next_discovery_ms_ = 0;
     uint32_t disconnected_since_ms_ = 0;
     bool tracking_disconnect_ = false;
+    WifiPowerPolicy power_policy_;
+    WifiPowerMode applied_power_mode_ = WifiPowerMode::Active;
 
     std::string auth_header_;
     std::string bridge_host_;

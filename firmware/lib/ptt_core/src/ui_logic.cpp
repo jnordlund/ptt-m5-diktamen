@@ -7,8 +7,8 @@ namespace ptt {
 
 namespace {
 
-constexpr float kVuFloorDb = -50.0f;
-constexpr float kVuCeilingDb = -6.0f;
+constexpr float kVuFloorDb = -32.0f;   // Calibrated to StickS3 MEMS quiet-room floor (~0.025 RMS)
+constexpr float kVuCeilingDb = -4.0f;  // Calibrated for expressive soft/normal speech (~0.16..0.63 RMS)
 constexpr float kVuAttackAlpha = 0.80f;
 constexpr float kVuDecayFactor = 0.78f;
 
