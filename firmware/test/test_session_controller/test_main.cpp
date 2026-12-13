@@ -316,6 +316,149 @@ void test_bridge_empty_and_mid_session_disconnect_surface_clean_states() {
     TEST_ASSERT_EQUAL_STRING("Ingen kontakt", ctrl.ui_snapshot(600).text.c_str());
 }
 
+void test_button_b_mid_session_cancels_discards_audio_sends_cancel_and_locks_btn_a() {
+    std::vector<uint8_t> storage(16384, 0);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    ptt::SessionController ctrl;
+
+    ctrl.on_bridge_event(make_hello_event(), 0);
+
+    // Start Dictation Session and send start to Bridge
+    ctrl.on_button_a_down(1000, 82, ring);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Start, ctrl.take_pending_chirp());
+    const auto start = ctrl.next_outbound(1000, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, start.kind);
+
+    std::vector<uint8_t> chunk(1280, 0xAB);
+    const size_t written = ring.write(chunk.data(), chunk.size());
+    ctrl.on_audio_captured(written, 1040);
+    TEST_ASSERT_EQUAL_UINT32(1280, ring.available());
+
+    // Press BtnB while holding BtnA -> cancels session immediately
+    ctrl.on_button_b_down(1100, ring);
+    TEST_ASSERT_FALSE(ctrl.is_capturing());
+    TEST_ASSERT_EQUAL_UINT32(0, ring.available());
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Cancel, ctrl.take_pending_chirp());
+
+    const auto cancel_snap = ctrl.ui_snapshot(1100);
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Cancelled, cancel_snap.phase);
+    TEST_ASSERT_EQUAL_STRING("Avbruten", cancel_snap.text.c_str());
+
+    // Core 0 sends cancel frame (and never sends stop or discarded PCM)
+    const auto cancel_action = ctrl.next_outbound(1100, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, cancel_action.kind);
+    TEST_ASSERT_EQUAL_STRING("{\"type\":\"cancel\",\"session_id\":1}", cancel_action.text.c_str());
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(1100, ring).kind);
+
+    // BtnA cannot start a new session until released
+    ctrl.on_button_a_down(1200, 82, ring);
+    TEST_ASSERT_FALSE(ctrl.is_capturing());
+    TEST_ASSERT_EQUAL_UINT64(1, ctrl.active_session_id());
+
+    // Releasing BtnA clears lockout without sending stop or Stop-Chirp
+    ctrl.on_button_a_up(1300);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::None, ctrl.take_pending_chirp());
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(1300, ring).kind);
+
+    // Pressing BtnA again starts session 2 cleanly
+    ctrl.on_button_a_down(1400, 82, ring);
+    TEST_ASSERT_TRUE(ctrl.is_capturing());
+    TEST_ASSERT_EQUAL_UINT64(2, ctrl.active_session_id());
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Start, ctrl.take_pending_chirp());
+}
+
+void test_chirp_triggers_for_stop_60s_cap_error_and_offline_cancel() {
+    std::vector<uint8_t> storage(16384, 0);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    ptt::SessionController ctrl;
+
+    ctrl.on_bridge_event(make_hello_event(), 0);
+
+    // 1. Normal BtnA release queues Stop-Chirp
+    ctrl.on_button_a_down(100, 80, ring);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Start, ctrl.take_pending_chirp());
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, ctrl.next_outbound(100, ring).kind);
+    ctrl.on_button_a_up(250);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Stop, ctrl.take_pending_chirp());
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, ctrl.next_outbound(250, ring).kind);
+
+    // Bridge error queues Error-Chirp
+    ptt::BridgeEvent err{};
+    err.type = ptt::BridgeEventType::Error;
+    err.session_id = 1;
+    err.error_code = "paste_failed";
+    err.error_message = "Paste fel";
+    ctrl.on_bridge_event(err, 300);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Error, ctrl.take_pending_chirp());
+
+    // 2. Reaching 60 s cap queues Error-Chirp; releasing BtnA afterwards does not queue Stop-Chirp
+    ctrl.tick(2500, ring); // Clear error banner
+    ctrl.on_button_a_down(3000, 80, ring);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Start, ctrl.take_pending_chirp());
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, ctrl.next_outbound(3000, ring).kind);
+    ctrl.tick(63000, ring);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Error, ctrl.take_pending_chirp());
+    ctrl.on_button_a_up(63100);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::None, ctrl.take_pending_chirp());
+
+    // 3. Offline cancel discards audio without sending start or cancel on reconnect
+    ctrl.on_bridge_disconnected(63200, ring);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Error, ctrl.take_pending_chirp());
+    ctrl.tick(66000, ring); // Clear error banner -> Idle
+
+    ctrl.on_button_a_down(67000, 80, ring);
+    TEST_ASSERT_TRUE(ctrl.is_capturing());
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Start, ctrl.take_pending_chirp());
+    std::vector<uint8_t> chunk(1280, 0xCC);
+    ring.write(chunk.data(), chunk.size());
+    ctrl.on_button_b_down(67100, ring);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Cancel, ctrl.take_pending_chirp());
+    TEST_ASSERT_EQUAL_UINT32(0, ring.available());
+
+    ctrl.on_bridge_event(make_hello_event(), 67200);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(67200, ring).kind);
+}
+
+void test_button_b_double_click_toggles_mute_while_idle_and_suppresses_chirps() {
+    std::vector<uint8_t> storage(16384, 0);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    ptt::SessionController ctrl;
+
+    TEST_ASSERT_FALSE(ctrl.is_muted());
+    TEST_ASSERT_FALSE(ctrl.ui_snapshot(0).muted);
+
+    // Restoring persisted mute state at boot suppresses all Chirps
+    ctrl.set_muted(true);
+    TEST_ASSERT_TRUE(ctrl.is_muted());
+    TEST_ASSERT_TRUE(ctrl.ui_snapshot(0).muted);
+
+    ctrl.on_bridge_event(make_hello_event(), 10);
+    ctrl.on_button_a_down(100, 80, ring);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::None, ctrl.take_pending_chirp());
+
+    // Double-click while capturing is ignored
+    TEST_ASSERT_FALSE(ctrl.on_button_b_double_click());
+    TEST_ASSERT_TRUE(ctrl.is_muted());
+
+    // Cancel while muted suppresses Cancel-Chirp; double-click during Cancelled banner is ignored
+    ctrl.on_button_b_down(150, ring);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::None, ctrl.take_pending_chirp());
+    TEST_ASSERT_FALSE(ctrl.on_button_b_double_click());
+    TEST_ASSERT_TRUE(ctrl.is_muted());
+
+    // Return to Idle -> double-click unmutes without replaying stale Chirps
+    ctrl.on_button_a_up(200);
+    ctrl.tick(2500, ring);
+    TEST_ASSERT_TRUE(ctrl.on_button_b_double_click());
+    TEST_ASSERT_FALSE(ctrl.is_muted());
+    TEST_ASSERT_FALSE(ctrl.ui_snapshot(2500).muted);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::None, ctrl.take_pending_chirp());
+
+    // Next session emits Start-Chirp normally
+    ctrl.on_button_a_down(2600, 80, ring);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Start, ctrl.take_pending_chirp());
+}
+
 } // namespace
 
 int main() {
@@ -327,5 +470,8 @@ int main() {
     RUN_TEST(test_connected_session_is_not_aborted_by_10s_offline_drop_timer);
     RUN_TEST(test_failed_start_send_preserves_buffered_audio_for_reconnect);
     RUN_TEST(test_bridge_empty_and_mid_session_disconnect_surface_clean_states);
+    RUN_TEST(test_button_b_mid_session_cancels_discards_audio_sends_cancel_and_locks_btn_a);
+    RUN_TEST(test_chirp_triggers_for_stop_60s_cap_error_and_offline_cancel);
+    RUN_TEST(test_button_b_double_click_toggles_mute_while_idle_and_suppresses_chirps);
     return UNITY_END();
 }

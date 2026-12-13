@@ -7,6 +7,7 @@ namespace {
 constexpr uint8_t kExpectedProtocolVersion = 1;
 constexpr const char* kNoContactMessage = "Ingen kontakt";
 constexpr const char* kBridgeErrorMessage = "Bridge-fel";
+constexpr const char* kCancelledMessage = "Avbruten";
 
 bool elapsed_since(uint32_t now_ms, uint32_t start_ms, uint32_t duration_ms) {
     return static_cast<uint32_t>(now_ms - start_ms) >= duration_ms;
@@ -50,12 +51,48 @@ void SessionController::on_button_a_down(uint32_t now_ms,
     display_text_.clear();
     last_latency_ms_ = 0;
     state_ = State::Capturing;
+    queue_chirp(ChirpKind::Start);
 }
 
 void SessionController::on_button_a_up(uint32_t now_ms) {
     ignore_button_until_release_ = false;
-    if (state_ == State::Capturing || state_ == State::StoppingCapture) {
+    if (state_ == State::Capturing) {
         begin_draining(now_ms);
+        queue_chirp(ChirpKind::Stop);
+    } else if (state_ == State::StoppingCapture) {
+        begin_draining(now_ms);
+    }
+}
+
+void SessionController::on_button_b_down(uint32_t now_ms, PcmRingBuffer& ring) {
+    if (state_ != State::Capturing) {
+        return;
+    }
+
+    ring.discard();
+    if (start_sent_) {
+        pending_cancel_session_id_ = session_id_;
+    }
+    ignore_button_until_release_ = true;
+    display_text_ = kCancelledMessage;
+    last_latency_ms_ = 0;
+    banner_until_ms_ = now_ms + cfg_.notice_display_ms;
+    state_ = State::ShowingCancelled;
+    queue_chirp(ChirpKind::Cancel);
+}
+
+bool SessionController::on_button_b_double_click() {
+    if (state_ != State::Idle) {
+        return false;
+    }
+    set_muted(!muted_);
+    return true;
+}
+
+void SessionController::set_muted(bool muted) {
+    muted_ = muted;
+    if (muted_) {
+        pending_chirp_ = ChirpKind::None;
     }
 }
 
@@ -120,6 +157,7 @@ void SessionController::on_start_send_failed() {
 
 void SessionController::on_bridge_disconnected(uint32_t now_ms, PcmRingBuffer& ring) {
     bridge_ready_ = false;
+    pending_cancel_session_id_.reset();
     if (state_ == State::AwaitingResult) {
         ring.discard();
         enter_error(kNoContactMessage, now_ms);
@@ -156,6 +194,7 @@ void SessionController::tick(uint32_t now_ms, PcmRingBuffer& ring) {
 
     if ((state_ == State::ShowingResult ||
          state_ == State::ShowingEmpty ||
+         state_ == State::ShowingCancelled ||
          state_ == State::ShowingError) &&
         static_cast<int32_t>(now_ms - banner_until_ms_) >= 0) {
         state_ = State::Idle;
@@ -168,6 +207,15 @@ OutboundAction SessionController::next_outbound(uint32_t now_ms, PcmRingBuffer& 
 
     if (!bridge_ready_) {
         return {};
+    }
+
+    if (pending_cancel_session_id_.has_value()) {
+        const uint64_t cancel_id = *pending_cancel_session_id_;
+        pending_cancel_session_id_.reset();
+        OutboundAction action{};
+        action.kind = OutboundKind::Text;
+        action.text = encode_cancel(cancel_id);
+        return action;
     }
 
     if (state_ != State::Capturing &&
@@ -222,6 +270,7 @@ OutboundAction SessionController::next_outbound(uint32_t now_ms, PcmRingBuffer& 
 UiSnapshot SessionController::ui_snapshot(uint32_t now_ms) const {
     UiSnapshot snap{};
     snap.bridge_ready = bridge_ready_;
+    snap.muted = muted_;
     switch (state_) {
         case State::Idle:
             snap.phase = bridge_ready_ ? UiPhase::Ready : UiPhase::Connecting;
@@ -247,6 +296,10 @@ UiSnapshot SessionController::ui_snapshot(uint32_t now_ms) const {
             snap.phase = UiPhase::Empty;
             snap.text = display_text_;
             break;
+        case State::ShowingCancelled:
+            snap.phase = UiPhase::Cancelled;
+            snap.text = display_text_;
+            break;
         case State::ShowingError:
             snap.phase = UiPhase::Error;
             snap.text = display_text_;
@@ -255,10 +308,23 @@ UiSnapshot SessionController::ui_snapshot(uint32_t now_ms) const {
     return snap;
 }
 
+ChirpKind SessionController::take_pending_chirp() {
+    const ChirpKind chirp = pending_chirp_;
+    pending_chirp_ = ChirpKind::None;
+    return chirp;
+}
+
+void SessionController::queue_chirp(ChirpKind kind) {
+    if (!muted_) {
+        pending_chirp_ = kind;
+    }
+}
+
 void SessionController::begin_stopping_capture(uint32_t now_ms) {
     state_ = State::StoppingCapture;
     stopped_at_ms_ = now_ms;
     ignore_button_until_release_ = true;
+    queue_chirp(ChirpKind::Error);
 }
 
 void SessionController::begin_draining(uint32_t now_ms) {
@@ -271,6 +337,7 @@ void SessionController::enter_error(const std::string& message, uint32_t now_ms)
     last_latency_ms_ = 0;
     banner_until_ms_ = now_ms + cfg_.notice_display_ms;
     state_ = State::ShowingError;
+    queue_chirp(ChirpKind::Error);
 }
 
 } // namespace ptt

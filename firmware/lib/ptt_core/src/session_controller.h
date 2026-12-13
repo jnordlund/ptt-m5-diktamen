@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "chirp_policy.h"
 #include "pcm_ring_buffer.h"
 #include "protocol.h"
 
@@ -18,6 +19,7 @@ enum class UiPhase {
     Transcribing,
     Result,
     Empty,
+    Cancelled,
     Error,
 };
 
@@ -25,6 +27,7 @@ struct UiSnapshot {
     UiPhase phase = UiPhase::Connecting;
     bool bridge_ready = false;
     bool buffering = false;
+    bool muted = false;
     uint32_t elapsed_ms = 0;
     std::string text;
     uint64_t latency_ms = 0;
@@ -61,6 +64,10 @@ public:
                           std::optional<uint8_t> battery_pct,
                           PcmRingBuffer& ring);
     void on_button_a_up(uint32_t now_ms);
+    void on_button_b_down(uint32_t now_ms, PcmRingBuffer& ring);
+    bool on_button_b_double_click();
+    void set_muted(bool muted);
+    bool is_muted() const { return muted_; }
     void on_audio_captured(size_t bytes_written, uint32_t now_ms);
     void on_capture_stopped(uint32_t now_ms);
 
@@ -70,6 +77,7 @@ public:
 
     void tick(uint32_t now_ms, PcmRingBuffer& ring);
     OutboundAction next_outbound(uint32_t now_ms, PcmRingBuffer& ring);
+    ChirpKind take_pending_chirp();
 
     bool is_capturing() const { return state_ == State::Capturing; }
     bool is_bridge_ready() const { return bridge_ready_; }
@@ -85,12 +93,14 @@ private:
         AwaitingResult,
         ShowingResult,
         ShowingEmpty,
+        ShowingCancelled,
         ShowingError,
     };
 
     void begin_stopping_capture(uint32_t now_ms);
     void begin_draining(uint32_t now_ms);
     void enter_error(const std::string& message, uint32_t now_ms);
+    void queue_chirp(ChirpKind kind);
 
     SessionConfig cfg_;
     State state_ = State::Idle;
@@ -105,6 +115,10 @@ private:
     uint32_t stopped_at_ms_ = 0;
     uint32_t banner_until_ms_ = 0;
     size_t captured_bytes_ = 0;
+
+    std::optional<uint64_t> pending_cancel_session_id_;
+    ChirpKind pending_chirp_ = ChirpKind::None;
+    bool muted_ = false;
 
     std::string display_text_;
     uint64_t last_latency_ms_ = 0;

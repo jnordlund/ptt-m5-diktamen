@@ -19,6 +19,7 @@ private:
         UiPhase phase = UiPhase::Connecting;
         bool bridge_ready = false;
         bool buffering = false;
+        bool muted = false;
         uint32_t elapsed_sec = 0;
         std::string text;
         uint64_t latency_ms = 0;
@@ -27,6 +28,7 @@ private:
             return phase == other.phase &&
                    bridge_ready == other.bridge_ready &&
                    buffering == other.buffering &&
+                   muted == other.muted &&
                    elapsed_sec == other.elapsed_sec &&
                    text == other.text &&
                    latency_ms == other.latency_ms;

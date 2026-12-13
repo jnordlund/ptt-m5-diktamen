@@ -20,6 +20,9 @@ void test_encodes_start_and_stop_matching_bridge_schema() {
 
     const std::string stop_json = ptt::encode_stop(42);
     TEST_ASSERT_EQUAL_STRING("{\"type\":\"stop\",\"session_id\":42}", stop_json.c_str());
+
+    const std::string cancel_json = ptt::encode_cancel(42);
+    TEST_ASSERT_EQUAL_STRING("{\"type\":\"cancel\",\"session_id\":42}", cancel_json.c_str());
 }
 
 void test_parses_bridge_hello_message() {

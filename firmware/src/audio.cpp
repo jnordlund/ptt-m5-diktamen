@@ -13,11 +13,66 @@ constexpr uint8_t kAudioCore = 1;
 
 } // namespace
 
+bool HandsetAudio::M5CodecAdapter::is_mic_running() const {
+    return M5.Mic.isRunning();
+}
+
+bool HandsetAudio::M5CodecAdapter::is_mic_recording() const {
+    return M5.Mic.isRecording() > 0;
+}
+
+bool HandsetAudio::M5CodecAdapter::mic_begin() {
+    auto mic_cfg = M5.Mic.config();
+    mic_cfg.sample_rate = config::kSampleRateHz;
+    mic_cfg.stereo = false;
+    mic_cfg.task_pinned_core = kAudioCore;
+    M5.Mic.config(mic_cfg);
+    M5.Mic.setBufferReleaseCallback(&owner_, &HandsetAudio::buffer_release_callback);
+    return M5.Mic.begin();
+}
+
+void HandsetAudio::M5CodecAdapter::mic_end() {
+    M5.Mic.end();
+}
+
+bool HandsetAudio::M5CodecAdapter::is_speaker_running() const {
+    return M5.Speaker.isRunning();
+}
+
+bool HandsetAudio::M5CodecAdapter::is_speaker_playing() const {
+    return M5.Speaker.isPlaying();
+}
+
+bool HandsetAudio::M5CodecAdapter::speaker_begin() {
+    auto spk_cfg = M5.Speaker.config();
+    spk_cfg.task_pinned_core = kAudioCore;
+    M5.Speaker.config(spk_cfg);
+    return M5.Speaker.begin();
+}
+
+void HandsetAudio::M5CodecAdapter::speaker_set_volume(uint8_t volume) {
+    M5.Speaker.setVolume(clamp_chirp_volume(volume));
+}
+
+void HandsetAudio::M5CodecAdapter::speaker_tone(uint16_t frequency_hz, uint16_t duration_ms) {
+    M5.Speaker.tone(static_cast<float>(frequency_hz), duration_ms);
+}
+
+void HandsetAudio::M5CodecAdapter::speaker_end() {
+    M5.Speaker.end();
+}
+
+void HandsetAudio::M5CodecAdapter::delay_ms(uint16_t ms) {
+    const TickType_t ticks = pdMS_TO_TICKS(ms);
+    vTaskDelay(ticks > 0 ? ticks : 1);
+}
+
+HandsetAudio::HandsetAudio()
+    : codec_(*this), arbiter_(codec_, config::kDefaultChirpVolume) {}
+
 HandsetAudio::~HandsetAudio() {
     stop_capture();
-    if (M5.Mic.isRunning()) {
-        M5.Mic.end();
-    }
+    arbiter_.ensure_idle();
     M5.Mic.setBufferReleaseCallback(nullptr, nullptr);
     ring_.reset();
     if (psram_storage_ != nullptr) {
@@ -35,40 +90,37 @@ bool HandsetAudio::begin() {
     }
     ring_ = std::make_unique<PcmRingBuffer>(psram_storage_, config::kPsramRingBufferBytes);
 
-    // ES8311 half-duplex: power down Speaker & AW8737 PA before enabling Mic.
-    if (M5.Speaker.isEnabled()) {
-        while (M5.Speaker.isPlaying()) {
-            vTaskDelay(1);
-        }
-        M5.Speaker.end();
-    }
+    // Leave both Speaker (AW8737 PA) and Mic powered down at idle.
+    arbiter_.ensure_idle();
 
-    auto mic_cfg = M5.Mic.config();
-    mic_cfg.sample_rate = config::kSampleRateHz;
-    mic_cfg.stereo = false;
-    mic_cfg.task_pinned_core = kAudioCore; // Keep audio capture exclusively on Core 1.
-    M5.Mic.config(mic_cfg);
-
-    M5.Mic.setBufferReleaseCallback(this, &HandsetAudio::buffer_release_callback);
-
-    if (!M5.Mic.begin()) {
+    // Verify Mic codec initializes cleanly, then return to idle half-duplex state.
+    if (!arbiter_.enter_mic_mode()) {
         Serial.println("[audio] M5.Mic.begin() failed");
         return false;
     }
+    arbiter_.ensure_idle();
 
-    Serial.printf("[audio] Ready (4 MB PSRAM @ %p, %u Hz mono, core %u)\n",
+    Serial.printf("[audio] Ready (4 MB PSRAM @ %p, %u Hz mono, half-duplex core %u, vol %u/%u)\n",
                   static_cast<void*>(psram_storage_),
                   static_cast<unsigned>(config::kSampleRateHz),
-                  static_cast<unsigned>(kAudioCore));
+                  static_cast<unsigned>(kAudioCore),
+                  static_cast<unsigned>(arbiter_.volume()),
+                  static_cast<unsigned>(config::kMaxChirpVolume));
     return true;
 }
 
-bool HandsetAudio::start_capture() {
-    if (!ring_ || !M5.Mic.isRunning()) {
+bool HandsetAudio::start_capture(bool play_start_chirp) {
+    if (!ring_) {
         return false;
     }
     if (capturing_.load(std::memory_order_acquire)) {
         return true;
+    }
+
+    const uint32_t switch_start_ms = millis();
+    if (!arbiter_.play_start_chirp_and_enter_mic(!play_start_chirp)) {
+        Serial.println("[audio] Failed to enter Mic mode after Start-Chirp");
+        return false;
     }
 
     captured_bytes_delta_.store(0, std::memory_order_relaxed);
@@ -78,9 +130,14 @@ bool HandsetAudio::start_capture() {
     const bool second_ok = queue_dma_buffer(dma_buffers_[1], false);
     if (!first_ok && !second_ok) {
         capturing_.store(false, std::memory_order_release);
+        arbiter_.exit_mic_mode();
         Serial.println("[audio] Failed to queue initial DMA buffers");
         return false;
     }
+
+    Serial.printf("[audio] Capture started (switch=%u ms, chirp=%d)\n",
+                  static_cast<unsigned>(millis() - switch_start_ms),
+                  play_start_chirp ? 1 : 0);
     return true;
 }
 
@@ -88,12 +145,21 @@ void HandsetAudio::stop_capture() {
     capturing_.store(false, std::memory_order_release);
 
     // Wait for in-flight DMA buffers (at most ~40 ms) to finish their release callback
-    // so the final 20 ms of speech lands in the ring buffer before stop is sent.
+    // so the final 20 ms of speech lands in the ring buffer before ending M5.Mic.
     const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(250);
     while ((in_flight_.load(std::memory_order_acquire) > 0 || M5.Mic.isRecording() > 0) &&
            static_cast<int32_t>(xTaskGetTickCount() - deadline) < 0) {
         vTaskDelay(1);
     }
+
+    arbiter_.exit_mic_mode();
+}
+
+void HandsetAudio::play_chirp(ChirpKind kind, bool muted) {
+    if (capturing_.load(std::memory_order_acquire)) {
+        stop_capture();
+    }
+    arbiter_.play_chirp(kind, muted);
 }
 
 size_t HandsetAudio::consume_captured_bytes() {

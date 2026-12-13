@@ -1,4 +1,5 @@
 #include <M5Unified.h>
+#include <Preferences.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -36,6 +37,8 @@ std::optional<uint8_t> read_battery_pct() {
 }
 
 SemaphoreHandle_t g_state_mutex = nullptr;
+Preferences g_prefs;
+bool g_prefs_ready = false;
 std::unique_ptr<ptt::SessionController> g_controller;
 std::unique_ptr<ptt::HandsetAudio> g_audio;
 std::unique_ptr<ptt::BridgeLink> g_bridge_link;
@@ -48,13 +51,23 @@ void setup() {
     auto cfg = M5.config();
     M5.begin(cfg);
     Serial.begin(115200);
-    Serial.println("[handset] Booting StickS3 Handset MVP");
+    Serial.println("[handset] Booting StickS3 Handset");
 
     g_ui.begin();
 
     g_state_mutex = xSemaphoreCreateMutex();
     g_controller = std::make_unique<ptt::SessionController>(make_session_config());
     g_audio = std::make_unique<ptt::HandsetAudio>();
+
+    g_prefs_ready = g_prefs.begin(ptt::config::kNvsNamespace, false);
+    if (g_prefs_ready) {
+        const bool saved_muted = g_prefs.getBool(ptt::config::kNvsMuteKey, false);
+        g_controller->set_muted(saved_muted);
+        Serial.printf("[handset] Loaded Chirp mute from NVS: %s\n",
+                      saved_muted ? "MUTED" : "UNMUTED");
+    } else {
+        Serial.println("[handset] Warning: failed to open NVS Preferences");
+    }
 
     if (g_state_mutex == nullptr || !g_audio->begin()) {
         ptt::UiSnapshot fatal{};
@@ -94,19 +107,61 @@ void loop() {
         }
     }
 
-    // 2. BtnA pressed -> start Dictation Session and DMA capture immediately.
-    if (M5.BtnA.wasPressed()) {
-        bool should_capture = false;
-        if (ptt::MutexGuard lock(g_state_mutex); lock) {
-            g_controller->on_button_a_down(now_ms, read_battery_pct(), *g_audio->ring_buffer());
-            should_capture = g_controller->is_capturing();
+    // 2. BtnB pressed during an active Dictation Session -> cancel immediately.
+    if (M5.BtnB.wasPressed()) {
+        bool was_capturing = g_audio->is_capturing();
+        if (!was_capturing) {
+            if (ptt::MutexGuard lock(g_state_mutex); lock) {
+                was_capturing = g_controller->is_capturing();
+            }
         }
-        if (should_capture) {
-            g_audio->start_capture();
+        if (was_capturing) {
+            // Stop DMA & end Mic first so no trailing DMA chunks land after discard().
+            g_audio->stop_capture();
+            (void)g_audio->consume_captured_bytes();
+            if (ptt::MutexGuard lock(g_state_mutex); lock) {
+                g_controller->on_button_b_down(now_ms, *g_audio->ring_buffer());
+            }
         }
     }
 
-    // 3. BtnA released -> stop DMA capture first so the final 20 ms lands before stop.
+    // 3. BtnB double-clicked while idle -> toggle Chirp mute and persist to NVS.
+    if (M5.BtnB.wasDoubleClicked()) {
+        bool toggled = false;
+        bool new_muted = false;
+        if (ptt::MutexGuard lock(g_state_mutex); lock) {
+            toggled = g_controller->on_button_b_double_click();
+            new_muted = g_controller->is_muted();
+        }
+        if (toggled) {
+            if (g_prefs_ready) {
+                g_prefs.putBool(ptt::config::kNvsMuteKey, new_muted);
+            }
+            Serial.printf("[handset] Chirp mute toggled -> %s (NVS %s)\n",
+                          new_muted ? "MUTED" : "UNMUTED",
+                          g_prefs_ready ? "saved" : "unavailable");
+        }
+    }
+
+    // 4. BtnA pressed -> start Dictation Session, play Start-Chirp, and open Mic capture.
+    if (M5.BtnA.wasPressed()) {
+        bool should_capture = false;
+        bool play_start_chirp = false;
+        if (ptt::MutexGuard lock(g_state_mutex); lock) {
+            g_controller->on_button_a_down(now_ms, read_battery_pct(), *g_audio->ring_buffer());
+            should_capture = g_controller->is_capturing();
+            if (should_capture) {
+                play_start_chirp = (g_controller->take_pending_chirp() == ptt::ChirpKind::Start);
+            }
+        }
+        if (should_capture) {
+            if (!g_audio->start_capture(play_start_chirp)) {
+                Serial.println("[handset] Audio capture start failed");
+            }
+        }
+    }
+
+    // 5. BtnA released -> stop DMA & end Mic first so the final 20 ms lands before stop.
     if (M5.BtnA.wasReleased()) {
         if (g_audio->is_capturing()) {
             g_audio->stop_capture();
@@ -120,13 +175,11 @@ void loop() {
         }
     }
 
-    // 4. Advance timers (60 s cap, 10 s post-stop timeout, banner expiry) & check capture state.
+    // 6. Advance timers (60 s cap, 10 s post-stop timeout, banner expiry) & check capture state.
     bool controller_capturing = false;
-    ptt::UiSnapshot snap{};
     if (ptt::MutexGuard lock(g_state_mutex); lock) {
         g_controller->tick(now_ms, *g_audio->ring_buffer());
         controller_capturing = g_controller->is_capturing();
-        snap = g_controller->ui_snapshot(now_ms);
     }
 
     // Stop DMA if SessionController ended capture automatically (60 s cap or disconnect),
@@ -139,10 +192,27 @@ void loop() {
                 g_controller->on_audio_captured(tail_delta, millis());
             }
             g_controller->on_capture_stopped(millis());
-            snap = g_controller->ui_snapshot(millis());
+        }
+    }
+
+    // 7. Render UI immediately, then play any pending half-duplex Chirp (Stop / Cancel / Error).
+    ptt::UiSnapshot snap{};
+    ptt::ChirpKind pending_chirp = ptt::ChirpKind::None;
+    bool muted = false;
+    if (ptt::MutexGuard lock(g_state_mutex); lock) {
+        const uint32_t ui_now = millis();
+        snap = g_controller->ui_snapshot(ui_now);
+        muted = g_controller->is_muted();
+        if (!g_audio->is_capturing()) {
+            pending_chirp = g_controller->take_pending_chirp();
         }
     }
 
     g_ui.render(snap);
+
+    if (pending_chirp != ptt::ChirpKind::None) {
+        g_audio->play_chirp(pending_chirp, muted);
+    }
+
     vTaskDelay(pdMS_TO_TICKS(5));
 }

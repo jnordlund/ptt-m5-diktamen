@@ -30,6 +30,8 @@ PhaseStyle style_for_phase(UiPhase phase) {
             return {M5.Display.color565(0, 44, 16), TFT_GREEN, "KLAR"};
         case UiPhase::Empty:
             return {M5.Display.color565(48, 36, 0), TFT_YELLOW, "TOMT"};
+        case UiPhase::Cancelled:
+            return {M5.Display.color565(40, 24, 48), TFT_LIGHTGREY, "AVBRUTEN"};
         case UiPhase::Error:
             return {M5.Display.color565(64, 12, 0), TFT_ORANGE, "FEL"};
     }
@@ -51,6 +53,7 @@ void HandsetUi::render(const UiSnapshot& snap) {
         snap.phase,
         snap.bridge_ready,
         snap.buffering,
+        snap.muted,
         snap.elapsed_ms / 1000,
         snap.text,
         snap.latency_ms,
@@ -66,6 +69,12 @@ void HandsetUi::render(const UiSnapshot& snap) {
     M5.Display.fillScreen(style.bg);
     M5.Display.drawRect(0, 0, kScreenWidth, kScreenHeight, style.accent);
     M5.Display.fillCircle(12, 14, 5, snap.bridge_ready ? TFT_GREEN : TFT_YELLOW);
+    if (snap.muted) {
+        M5.Display.setFont(&fonts::DejaVu12);
+        M5.Display.setTextColor(TFT_LIGHTGREY, style.bg);
+        M5.Display.setCursor(86, 8);
+        M5.Display.print("TYST");
+    }
 
     M5.Display.setFont(&fonts::DejaVu18);
     M5.Display.setTextColor(style.accent, style.bg);
@@ -110,6 +119,7 @@ void HandsetUi::render(const UiSnapshot& snap) {
             break;
         }
         case UiPhase::Empty:
+        case UiPhase::Cancelled:
         case UiPhase::Error:
             M5.Display.println(snap.text.c_str());
             break;

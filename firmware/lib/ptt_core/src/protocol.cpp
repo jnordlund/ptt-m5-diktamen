@@ -227,6 +227,10 @@ std::string encode_stop(uint64_t session_id) {
     return "{\"type\":\"stop\",\"session_id\":" + std::to_string(session_id) + "}";
 }
 
+std::string encode_cancel(uint64_t session_id) {
+    return "{\"type\":\"cancel\",\"session_id\":" + std::to_string(session_id) + "}";
+}
+
 std::optional<BridgeEvent> parse_bridge_message(const std::string& json) {
     JsonCursor cursor(json);
     if (!cursor.consume('{')) {
