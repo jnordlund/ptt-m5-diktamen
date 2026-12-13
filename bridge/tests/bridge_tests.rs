@@ -16,7 +16,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 type HandsetWs = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-struct RecordingPaster {
+struct FakePaster {
     pasted: Arc<Mutex<Vec<String>>>,
     delay: Duration,
     in_flight: Arc<AtomicBool>,
@@ -24,49 +24,34 @@ struct RecordingPaster {
     fail_with: Option<String>,
 }
 
-impl RecordingPaster {
+impl FakePaster {
     fn new() -> (Self, Arc<Mutex<Vec<String>>>) {
         let pasted = Arc::new(Mutex::new(Vec::new()));
-        (
-            Self {
-                pasted: Arc::clone(&pasted),
-                delay: Duration::ZERO,
-                in_flight: Arc::new(AtomicBool::new(false)),
-                overlap_detected: Arc::new(AtomicBool::new(false)),
-                fail_with: None,
-            },
-            pasted,
-        )
-    }
-
-    fn with_delay(delay: Duration) -> (Self, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
-        let pasted = Arc::new(Mutex::new(Vec::new()));
-        let overlap = Arc::new(AtomicBool::new(false));
-        (
-            Self {
-                pasted: Arc::clone(&pasted),
-                delay,
-                in_flight: Arc::new(AtomicBool::new(false)),
-                overlap_detected: Arc::clone(&overlap),
-                fail_with: None,
-            },
-            pasted,
-            overlap,
-        )
-    }
-
-    fn failing(msg: &str) -> Self {
-        Self {
-            pasted: Arc::new(Mutex::new(Vec::new())),
+        let paster = Self {
+            pasted: Arc::clone(&pasted),
             delay: Duration::ZERO,
             in_flight: Arc::new(AtomicBool::new(false)),
             overlap_detected: Arc::new(AtomicBool::new(false)),
-            fail_with: Some(msg.into()),
-        }
+            fail_with: None,
+        };
+        (paster, pasted)
+    }
+
+    fn with_delay(delay: Duration) -> (Self, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
+        let (mut paster, pasted) = Self::new();
+        paster.delay = delay;
+        let overlap = Arc::clone(&paster.overlap_detected);
+        (paster, pasted, overlap)
+    }
+
+    fn failing(msg: &str) -> Self {
+        let (mut paster, _) = Self::new();
+        paster.fail_with = Some(msg.into());
+        paster
     }
 }
 
-impl Paster for RecordingPaster {
+impl Paster for FakePaster {
     fn paste(&self, text: &str) -> Result<(), PasteError> {
         if self.in_flight.swap(true, Ordering::SeqCst) {
             self.overlap_detected.store(true, Ordering::SeqCst);
@@ -87,7 +72,7 @@ impl Paster for RecordingPaster {
 
 struct FakeTranscriber {
     model_name: String,
-    responses: Arc<Mutex<VecDeque<String>>>,
+    responses: Arc<Mutex<VecDeque<Result<String, String>>>>,
     default_response: String,
     delay: Duration,
     received_lengths: Arc<Mutex<Vec<usize>>>,
@@ -109,7 +94,7 @@ impl FakeTranscriber {
             Self {
                 model_name: model_name.into(),
                 responses: Arc::new(Mutex::new(
-                    responses.into_iter().map(String::from).collect(),
+                    responses.into_iter().map(|s| Ok(s.to_string())).collect(),
                 )),
                 default_response: default_response.into(),
                 delay,
@@ -117,6 +102,16 @@ impl FakeTranscriber {
             },
             log,
         )
+    }
+
+    fn failing(model_name: &str, err: &str) -> Self {
+        Self {
+            model_name: model_name.into(),
+            responses: Arc::new(Mutex::new(VecDeque::from([Err(err.to_string())]))),
+            default_response: String::new(),
+            delay: Duration::ZERO,
+            received_lengths: Arc::new(Mutex::new(Vec::new())),
+        }
     }
 }
 
@@ -130,8 +125,11 @@ impl Transcriber for FakeTranscriber {
             std::thread::sleep(self.delay);
         }
         self.received_lengths.lock().unwrap().push(pcm_f32.len());
-        let next = self.responses.lock().unwrap().pop_front();
-        Ok(next.unwrap_or_else(|| self.default_response.clone()))
+        match self.responses.lock().unwrap().pop_front() {
+            Some(Ok(text)) => Ok(text),
+            Some(Err(msg)) => Err(TranscribeError::Inference(msg)),
+            None => Ok(self.default_response.clone()),
+        }
     }
 }
 
@@ -203,7 +201,7 @@ async fn stream_dictation_session(ws: &mut HandsetWs, session_id: u64, pcm: &[u8
 #[tokio::test]
 async fn rejects_missing_or_wrong_bearer_token_with_401_and_greets_valid_handset() {
     let (fake, _) = FakeTranscriber::new("fake-pianissimo", "Hej världen.");
-    let (paster, _) = RecordingPaster::new();
+    let (paster, _) = FakePaster::new();
     let bridge = Bridge::bind(test_config(), Arc::new(fake), Arc::new(paster))
         .await
         .expect("bind bridge");
@@ -235,7 +233,7 @@ async fn rejects_missing_or_wrong_bearer_token_with_401_and_greets_valid_handset
 #[tokio::test]
 async fn transcribes_valid_dictation_session_and_returns_result_with_latency() {
     let (fake, seen) = FakeTranscriber::new("fake-pianissimo", "Hej världen.");
-    let (paster, pasted) = RecordingPaster::new();
+    let (paster, pasted) = FakePaster::new();
     let bridge = Bridge::bind(test_config(), Arc::new(fake), Arc::new(paster))
         .await
         .expect("bind bridge");
@@ -260,7 +258,7 @@ async fn transcribes_valid_dictation_session_and_returns_result_with_latency() {
 #[tokio::test]
 async fn new_authenticated_handset_replaces_existing_connection_but_unauthorized_does_not() {
     let (fake, _) = FakeTranscriber::new("fake-pianissimo", "Andra enheten.");
-    let (paster, _) = RecordingPaster::new();
+    let (paster, _) = FakePaster::new();
     let bridge = Bridge::bind(test_config(), Arc::new(fake), Arc::new(paster))
         .await
         .expect("bind bridge");
@@ -300,7 +298,7 @@ async fn filters_too_short_silent_blank_cancelled_and_preserves_session_on_stale
         "",
         Duration::ZERO,
     );
-    let (paster, pasted) = RecordingPaster::new();
+    let (paster, pasted) = FakePaster::new();
     let bridge = Bridge::bind(test_config(), Arc::new(fake), Arc::new(paster))
         .await
         .expect("bind bridge");
@@ -384,7 +382,7 @@ async fn enforces_max_duration_cap_serializes_sessions_and_replies_to_idle_ping(
         "",
         Duration::from_millis(20),
     );
-    let (paster, pasted, overlap) = RecordingPaster::with_delay(Duration::from_millis(30));
+    let (paster, pasted, overlap) = FakePaster::with_delay(Duration::from_millis(30));
     let bridge = Bridge::bind(cfg, Arc::new(fake), Arc::new(paster))
         .await
         .expect("bind bridge");
@@ -423,7 +421,7 @@ async fn reports_paste_failed_error_when_paster_errors() {
     let bridge = Bridge::bind(
         test_config(),
         Arc::new(fake),
-        Arc::new(RecordingPaster::failing("accessibility denied")),
+        Arc::new(FakePaster::failing("accessibility denied")),
     )
     .await
     .expect("bind bridge");
@@ -436,6 +434,27 @@ async fn reports_paste_failed_error_when_paster_errors() {
     assert_eq!(reply["type"], "error");
     assert_eq!(reply["session_id"], 30);
     assert_eq!(reply["code"], "paste_failed");
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn transcribe_error_leaves_paster_untouched() {
+    let fake = FakeTranscriber::failing("fake-pianissimo", "metal failure");
+    let (paster, pasted) = FakePaster::new();
+    let bridge = Bridge::bind(test_config(), Arc::new(fake), Arc::new(paster))
+        .await
+        .expect("bind bridge");
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+
+    let (mut ws, _) = connect_handset(addr).await;
+    stream_dictation_session(&mut ws, 31, &synth_sine_pcm_i16(8_000, 8_000)).await;
+    let reply = recv_json(&mut ws).await;
+    assert_eq!(reply["type"], "error");
+    assert_eq!(reply["session_id"], 31);
+    assert_eq!(reply["code"], "transcribe_failed");
+    assert!(pasted.lock().unwrap().is_empty());
 
     handle.shutdown().await;
 }

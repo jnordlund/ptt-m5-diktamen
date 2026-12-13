@@ -1,4 +1,3 @@
-use std::time::Duration;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -19,14 +18,9 @@ impl Paster for NoopPaster {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SavedPasteboardItem {
-    pub representations: Vec<(String, Vec<u8>)>,
-}
-
 #[cfg(target_os = "macos")]
-mod macos {
-    use super::{PasteError, Paster, SavedPasteboardItem};
+mod platform {
+    use super::{PasteError, Paster};
     use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
     use objc2::rc::{autoreleasepool, Retained};
@@ -35,9 +29,21 @@ mod macos {
         NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting,
     };
     use objc2_foundation::{NSArray, NSData, NSString};
+    use std::sync::Arc;
     use std::time::Duration;
 
     const KEYCODE_ANSI_V: u16 = 0x09;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PasteboardRepresentation {
+        uti: String,
+        data: Vec<u8>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SavedPasteboardItem {
+        representations: Vec<PasteboardRepresentation>,
+    }
 
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
@@ -46,6 +52,10 @@ mod macos {
 
     pub fn is_accessibility_trusted() -> bool {
         unsafe { AXIsProcessTrusted() }
+    }
+
+    pub fn default_paster(restore_delay: Duration) -> Arc<dyn Paster> {
+        Arc::new(MacOsPaster::new(restore_delay))
     }
 
     pub struct MacOsPaster {
@@ -60,38 +70,16 @@ mod macos {
 
     impl Paster for MacOsPaster {
         fn paste(&self, text: &str) -> Result<(), PasteError> {
+            if !is_accessibility_trusted() {
+                return Err(PasteError::Failed(
+                    "macOS Accessibility permission not granted for ptt-bridge".into(),
+                ));
+            }
             autoreleasepool(|_| {
                 let pb = NSPasteboard::generalPasteboard();
                 paste_with_action(&pb, text, self.restore_delay, post_cmd_v)
             })
         }
-    }
-
-    pub fn paste_cycle_on_named_pasteboard(
-        name: &str,
-        initial: &[SavedPasteboardItem],
-        transcript: &str,
-        restore_delay: Duration,
-    ) -> Result<(String, Vec<SavedPasteboardItem>), PasteError> {
-        autoreleasepool(|_| {
-            let ns_name = NSString::from_str(name);
-            let pb = NSPasteboard::pasteboardWithName(&ns_name);
-            restore_pasteboard(&pb, initial);
-
-            let mut observed = String::new();
-            paste_with_action(&pb, transcript, restore_delay, || {
-                let txt = pb
-                    .stringForType(unsafe { NSPasteboardTypeString })
-                    .map(|s| s.to_string())
-                    .unwrap_or_default();
-                observed = txt;
-                Ok(())
-            })?;
-
-            let restored = snapshot_pasteboard(&pb);
-            pb.clearContents();
-            Ok((observed, restored))
-        })
     }
 
     fn paste_with_action<F>(
@@ -139,7 +127,10 @@ mod macos {
             let mut representations = Vec::with_capacity(types.len());
             for uti in types {
                 if let Some(data) = item.dataForType(&uti) {
-                    representations.push((uti.to_string(), data.to_vec()));
+                    representations.push(PasteboardRepresentation {
+                        uti: uti.to_string(),
+                        data: data.to_vec(),
+                    });
                 }
             }
             if !representations.is_empty() {
@@ -158,9 +149,9 @@ mod macos {
             Vec::with_capacity(snapshot.len());
         for saved_item in snapshot {
             let pb_item = NSPasteboardItem::new();
-            for (uti, bytes) in &saved_item.representations {
-                let ns_data = NSData::with_bytes(bytes);
-                let ns_uti = NSString::from_str(uti);
+            for rep in &saved_item.representations {
+                let ns_data = NSData::with_bytes(&rep.data);
+                let ns_uti = NSString::from_str(&rep.uti);
                 pb_item.setData_forType(&ns_data, &ns_uti);
             }
             objects.push(ProtocolObject::from_retained(pb_item));
@@ -185,22 +176,78 @@ mod macos {
 
         Ok(())
     }
-}
 
-#[cfg(target_os = "macos")]
-pub use macos::{is_accessibility_trusted, paste_cycle_on_named_pasteboard, MacOsPaster};
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn preserves_multiple_multi_type_items_including_binary_data_across_paste_cycle() {
+            let unique_name = format!("se.jnordlund.ptt-bridge.test.{}", std::process::id());
+            let original = vec![
+                SavedPasteboardItem {
+                    representations: vec![
+                        PasteboardRepresentation {
+                            uti: "public.utf8-plain-text".into(),
+                            data: "Original urklipp åäö".as_bytes().to_vec(),
+                        },
+                        PasteboardRepresentation {
+                            uti: "public.png".into(),
+                            data: vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xDE, 0xAD],
+                        },
+                    ],
+                },
+                SavedPasteboardItem {
+                    representations: vec![PasteboardRepresentation {
+                        uti: "public.utf8-plain-text".into(),
+                        data: "Andra objektet".as_bytes().to_vec(),
+                    }],
+                },
+            ];
+
+            autoreleasepool(|_| {
+                let ns_name = NSString::from_str(&unique_name);
+                let pb = NSPasteboard::pasteboardWithName(&ns_name);
+                restore_pasteboard(&pb, &original);
+
+                let mut observed = String::new();
+                paste_with_action(&pb, "Transkriberad svenska.", Duration::from_millis(10), || {
+                    observed = pb
+                        .stringForType(unsafe { NSPasteboardTypeString })
+                        .map(|s| s.to_string())
+                        .unwrap_or_default();
+                    Ok(())
+                })
+                .expect("paste cycle should succeed");
+
+                let restored = snapshot_pasteboard(&pb);
+                pb.clearContents();
+
+                assert_eq!(observed, "Transkriberad svenska.");
+                assert_eq!(restored, original);
+            });
+        }
+
+        #[test]
+        fn accessibility_trust_check_is_callable_without_crashing() {
+            let _trusted: bool = is_accessibility_trusted();
+        }
+    }
+}
 
 #[cfg(not(target_os = "macos"))]
-pub fn is_accessibility_trusted() -> bool {
-    true
+mod platform {
+    use super::{NoopPaster, Paster};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    pub fn is_accessibility_trusted() -> bool {
+        true
+    }
+
+    pub fn default_paster(_restore_delay: Duration) -> Arc<dyn Paster> {
+        Arc::new(NoopPaster)
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn default_paster(_restore_delay: Duration) -> std::sync::Arc<dyn Paster> {
-    std::sync::Arc::new(NoopPaster)
-}
-
-#[cfg(target_os = "macos")]
-pub fn default_paster(restore_delay: Duration) -> std::sync::Arc<dyn Paster> {
-    std::sync::Arc::new(MacOsPaster::new(restore_delay))
-}
+pub use platform::*;
