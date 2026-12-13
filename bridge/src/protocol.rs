@@ -18,6 +18,7 @@ pub enum HandsetMessage {
     Cancel {
         session_id: u64,
     },
+    Enter,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]

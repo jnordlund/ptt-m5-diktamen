@@ -65,6 +65,7 @@ public:
                           PcmRingBuffer& ring);
     void on_button_a_up(uint32_t now_ms);
     void on_button_b_down(uint32_t now_ms, PcmRingBuffer& ring);
+    bool on_button_b_single_click(bool screen_awake);
     bool on_button_b_double_click();
     void set_muted(bool muted);
     bool is_muted() const { return muted_; }
@@ -118,6 +119,8 @@ private:
     size_t captured_bytes_ = 0;
 
     std::optional<uint64_t> pending_cancel_session_id_;
+    bool pending_enter_ = false;
+    bool suppress_next_btn_b_click_ = false;
     ChirpKind pending_chirp_ = ChirpKind::None;
     bool muted_ = false;
 

@@ -6,36 +6,74 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::mpsc;
 
-pub struct DictationJob {
-    pub session_id: u64,
-    pub pcm_bytes: Vec<u8>,
-    pub reply_tx: mpsc::UnboundedSender<BridgeMessage>,
+pub enum WorkerJob {
+    Dictation {
+        session_id: u64,
+        pcm_bytes: Vec<u8>,
+        reply_tx: mpsc::UnboundedSender<BridgeMessage>,
+    },
+    Enter {
+        reply_tx: mpsc::UnboundedSender<BridgeMessage>,
+    },
 }
 
 pub async fn run_dictation_worker(
-    mut rx: mpsc::UnboundedReceiver<DictationJob>,
+    mut rx: mpsc::UnboundedReceiver<WorkerJob>,
     config: Arc<Config>,
     transcriber: Arc<dyn Transcriber>,
     paster: Arc<dyn Paster>,
 ) {
     while let Some(job) = rx.recv().await {
-        let cfg = Arc::clone(&config);
-        let tr = Arc::clone(&transcriber);
-        let ps = Arc::clone(&paster);
-        let session_id = job.session_id;
-        let pcm_bytes = job.pcm_bytes;
+        match job {
+            WorkerJob::Dictation {
+                session_id,
+                pcm_bytes,
+                reply_tx,
+            } => {
+                let cfg = Arc::clone(&config);
+                let tr = Arc::clone(&transcriber);
+                let ps = Arc::clone(&paster);
 
-        let response = tokio::task::spawn_blocking(move || {
-            process_dictation_session(session_id, &pcm_bytes, &cfg, tr.as_ref(), ps.as_ref())
-        })
-        .await
-        .unwrap_or_else(|err| BridgeMessage::Error {
-            session_id: Some(session_id),
-            code: ErrorCode::WorkerPanic,
-            message: err.to_string(),
-        });
+                let response = tokio::task::spawn_blocking(move || {
+                    process_dictation_session(
+                        session_id,
+                        &pcm_bytes,
+                        &cfg,
+                        tr.as_ref(),
+                        ps.as_ref(),
+                    )
+                })
+                .await
+                .unwrap_or_else(|err| BridgeMessage::Error {
+                    session_id: Some(session_id),
+                    code: ErrorCode::WorkerPanic,
+                    message: err.to_string(),
+                });
 
-        let _ = job.reply_tx.send(response);
+                let _ = reply_tx.send(response);
+            }
+            WorkerJob::Enter { reply_tx } => {
+                let ps = Arc::clone(&paster);
+                let result = tokio::task::spawn_blocking(move || ps.send_enter()).await;
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        let _ = reply_tx.send(BridgeMessage::Error {
+                            session_id: None,
+                            code: ErrorCode::PasteFailed,
+                            message: err.to_string(),
+                        });
+                    }
+                    Err(err) => {
+                        let _ = reply_tx.send(BridgeMessage::Error {
+                            session_id: None,
+                            code: ErrorCode::WorkerPanic,
+                            message: err.to_string(),
+                        });
+                    }
+                }
+            }
+        }
     }
 }
 

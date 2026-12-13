@@ -46,6 +46,7 @@ void SessionController::on_button_a_down(uint32_t now_ms,
     session_battery_pct_ = battery_pct;
     start_sent_ = false;
     stop_sent_ = false;
+    suppress_next_btn_b_click_ = false;
     started_at_ms_ = now_ms;
     stopped_at_ms_ = 0;
     captured_bytes_ = 0;
@@ -75,11 +76,27 @@ void SessionController::on_button_b_down(uint32_t now_ms, PcmRingBuffer& ring) {
         pending_cancel_session_id_ = session_id_;
     }
     ignore_button_until_release_ = true;
+    suppress_next_btn_b_click_ = true;
     display_text_ = kCancelledMessage;
     last_latency_ms_ = 0;
     banner_until_ms_ = now_ms + cfg_.notice_display_ms;
     state_ = State::ShowingCancelled;
     queue_chirp(ChirpKind::Cancel);
+}
+
+bool SessionController::on_button_b_single_click(bool screen_awake) {
+    if (suppress_next_btn_b_click_) {
+        suppress_next_btn_b_click_ = false;
+        return false;
+    }
+    if (!screen_awake || !bridge_ready_) {
+        return false;
+    }
+    if (state_ == State::Capturing || state_ == State::StoppingCapture) {
+        return false;
+    }
+    pending_enter_ = true;
+    return true;
 }
 
 bool SessionController::on_button_b_double_click() {
@@ -171,6 +188,7 @@ void SessionController::on_start_send_failed() {
 void SessionController::on_bridge_disconnected(uint32_t now_ms, PcmRingBuffer& ring) {
     bridge_ready_ = false;
     pending_cancel_session_id_.reset();
+    pending_enter_ = false;
     if (state_ == State::AwaitingResult) {
         ring.discard();
         enter_error(kNoContactMessage, now_ms);
@@ -211,6 +229,7 @@ void SessionController::tick(uint32_t now_ms, PcmRingBuffer& ring) {
          state_ == State::ShowingError) &&
         static_cast<int32_t>(now_ms - banner_until_ms_) >= 0) {
         state_ = State::Idle;
+        suppress_next_btn_b_click_ = false;
         display_text_.clear();
     }
 }
@@ -234,6 +253,13 @@ OutboundAction SessionController::next_outbound(uint32_t now_ms, PcmRingBuffer& 
     if (state_ != State::Capturing &&
         state_ != State::StoppingCapture &&
         state_ != State::Draining) {
+        if (pending_enter_) {
+            pending_enter_ = false;
+            OutboundAction action{};
+            action.kind = OutboundKind::Text;
+            action.text = encode_enter();
+            return action;
+        }
         return {};
     }
 

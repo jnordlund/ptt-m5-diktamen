@@ -8,12 +8,17 @@ pub enum PasteError {
 
 pub trait Paster: Send + Sync {
     fn paste(&self, text: &str) -> Result<(), PasteError>;
+    fn send_enter(&self) -> Result<(), PasteError>;
 }
 
 pub struct NoopPaster;
 
 impl Paster for NoopPaster {
     fn paste(&self, _text: &str) -> Result<(), PasteError> {
+        Ok(())
+    }
+
+    fn send_enter(&self) -> Result<(), PasteError> {
         Ok(())
     }
 }
@@ -33,6 +38,7 @@ mod platform {
     use std::time::Duration;
 
     const KEYCODE_ANSI_V: u16 = 0x09;
+    const KEYCODE_RETURN: u16 = 0x24;
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct PasteboardRepresentation {
@@ -79,6 +85,15 @@ mod platform {
                 let pb = NSPasteboard::generalPasteboard();
                 paste_with_action(&pb, text, self.restore_delay, post_cmd_v)
             })
+        }
+
+        fn send_enter(&self) -> Result<(), PasteError> {
+            if !is_accessibility_trusted() {
+                return Err(PasteError::Failed(
+                    "macOS Accessibility permission not granted for ptt-bridge".into(),
+                ));
+            }
+            post_return()
         }
     }
 
@@ -160,21 +175,29 @@ mod platform {
         pb.writeObjects(&array);
     }
 
-    fn post_cmd_v() -> Result<(), PasteError> {
+    fn post_key(keycode: u16, flags: CGEventFlags, label: &str) -> Result<(), PasteError> {
         let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
             .map_err(|_| PasteError::Failed("failed to create CGEventSource".into()))?;
 
-        let key_down = CGEvent::new_keyboard_event(source.clone(), KEYCODE_ANSI_V, true)
-            .map_err(|_| PasteError::Failed("failed to create Cmd+V key-down CGEvent".into()))?;
-        key_down.set_flags(CGEventFlags::CGEventFlagCommand);
+        let key_down = CGEvent::new_keyboard_event(source.clone(), keycode, true)
+            .map_err(|_| PasteError::Failed(format!("failed to create {label} key-down CGEvent")))?;
+        key_down.set_flags(flags);
         key_down.post(CGEventTapLocation::HID);
 
-        let key_up = CGEvent::new_keyboard_event(source, KEYCODE_ANSI_V, false)
-            .map_err(|_| PasteError::Failed("failed to create Cmd+V key-up CGEvent".into()))?;
-        key_up.set_flags(CGEventFlags::CGEventFlagCommand);
+        let key_up = CGEvent::new_keyboard_event(source, keycode, false)
+            .map_err(|_| PasteError::Failed(format!("failed to create {label} key-up CGEvent")))?;
+        key_up.set_flags(flags);
         key_up.post(CGEventTapLocation::HID);
 
         Ok(())
+    }
+
+    fn post_cmd_v() -> Result<(), PasteError> {
+        post_key(KEYCODE_ANSI_V, CGEventFlags::CGEventFlagCommand, "Cmd+V")
+    }
+
+    fn post_return() -> Result<(), PasteError> {
+        post_key(KEYCODE_RETURN, CGEventFlags::CGEventFlagNull, "Return")
     }
 
     #[cfg(test)]

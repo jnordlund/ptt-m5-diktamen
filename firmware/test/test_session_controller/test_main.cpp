@@ -505,6 +505,61 @@ void test_cancel_at_60s_cap_race_and_capture_start_failure_never_paste() {
     ctrl.on_button_a_up(65100);
 }
 
+void test_button_b_single_click_sends_enter_when_awake_and_guards_sleep_and_cancel() {
+    std::vector<uint8_t> storage(16384, 0);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    ptt::SessionController ctrl;
+
+    // Offline -> single click never queues stale enter
+    TEST_ASSERT_FALSE(ctrl.on_button_b_single_click(true));
+    ctrl.on_bridge_event(make_hello_event(), 100);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(100, ring).kind);
+
+    // Asleep (screen_awake == false) -> never sends enter (reserved for waking screen)
+    TEST_ASSERT_FALSE(ctrl.on_button_b_single_click(false));
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(200, ring).kind);
+
+    // Awake & Ready -> emits {"type":"enter"}
+    TEST_ASSERT_TRUE(ctrl.on_button_b_single_click(true));
+    const auto enter_action = ctrl.next_outbound(300, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, enter_action.kind);
+    TEST_ASSERT_EQUAL_STRING("{\"type\":\"enter\"}", enter_action.text.c_str());
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(300, ring).kind);
+
+    // Rapid BtnA release -> BtnB click while draining sends stop BEFORE enter
+    ctrl.on_button_a_down(1000, 80, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, ctrl.next_outbound(1000, ring).kind); // start
+    ctrl.on_button_a_up(1100);
+    TEST_ASSERT_TRUE(ctrl.on_button_b_single_click(true));
+    const auto stop_first = ctrl.next_outbound(1120, ring);
+    TEST_ASSERT_EQUAL_STRING("{\"type\":\"stop\",\"session_id\":1}", stop_first.text.c_str());
+    const auto enter_after = ctrl.next_outbound(1120, ring);
+    TEST_ASSERT_EQUAL_STRING("{\"type\":\"enter\"}", enter_after.text.c_str());
+
+    // BtnB cancel press suppresses the following release single-click so cancel never sends enter
+    ptt::BridgeEvent res{};
+    res.type = ptt::BridgeEventType::Result;
+    res.session_id = 1;
+    res.text = "Klar.";
+    ctrl.on_bridge_event(res, 1200);
+
+    ctrl.on_button_a_down(1300, 80, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, ctrl.next_outbound(1300, ring).kind); // start
+    ctrl.on_button_b_down(1350, ring); // cancel!
+    const auto cancel_action = ctrl.next_outbound(1350, ring);
+    TEST_ASSERT_EQUAL_STRING("{\"type\":\"cancel\",\"session_id\":2}", cancel_action.text.c_str());
+    ctrl.on_button_a_up(1400);
+
+    // M5Unified emits wasSingleClicked() ~250 ms after BtnB release -> must be swallowed!
+    TEST_ASSERT_FALSE(ctrl.on_button_b_single_click(true));
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(1600, ring).kind);
+
+    // Subsequent intentional single-click works again
+    TEST_ASSERT_TRUE(ctrl.on_button_b_single_click(true));
+    const auto enter_again = ctrl.next_outbound(2000, ring);
+    TEST_ASSERT_EQUAL_STRING("{\"type\":\"enter\"}", enter_again.text.c_str());
+}
+
 } // namespace
 
 int main() {
@@ -520,5 +575,6 @@ int main() {
     RUN_TEST(test_chirp_triggers_for_stop_60s_cap_error_and_offline_cancel);
     RUN_TEST(test_button_b_double_click_toggles_mute_while_idle_and_suppresses_chirps);
     RUN_TEST(test_cancel_at_60s_cap_race_and_capture_start_failure_never_paste);
+    RUN_TEST(test_button_b_single_click_sends_enter_when_awake_and_guards_sleep_and_cancel);
     return UNITY_END();
 }

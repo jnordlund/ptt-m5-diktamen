@@ -3,7 +3,7 @@ use crate::paster::Paster;
 use crate::protocol::{
     BridgeMessage, ErrorCode, HandsetMessage, EXPECTED_SAMPLE_RATE, PROTOCOL_VERSION,
 };
-use crate::session::{run_dictation_worker, DictationJob};
+use crate::session::{run_dictation_worker, WorkerJob};
 use crate::transcriber::Transcriber;
 use futures_util::{SinkExt, StreamExt};
 use std::net::SocketAddr;
@@ -63,7 +63,7 @@ impl HandsetSlot {
 struct BridgeContext {
     config: Arc<Config>,
     transcriber: Arc<dyn Transcriber>,
-    job_tx: mpsc::UnboundedSender<DictationJob>,
+    job_tx: mpsc::UnboundedSender<WorkerJob>,
     shutdown_rx: watch::Receiver<bool>,
     handset_slot: Arc<HandsetSlot>,
 }
@@ -97,7 +97,7 @@ impl Bridge {
 
     pub fn spawn(self) -> BridgeHandle {
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let (job_tx, job_rx) = mpsc::unbounded_channel::<DictationJob>();
+        let (job_tx, job_rx) = mpsc::unbounded_channel::<WorkerJob>();
 
         let worker = tokio::spawn(run_dictation_worker(
             job_rx,
@@ -265,7 +265,7 @@ async fn handle_handset(stream: TcpStream, peer: SocketAddr, mut ctx: BridgeCont
 fn handle_control_message(
     txt: &str,
     active: &mut Option<ActiveDictation>,
-    job_tx: &mpsc::UnboundedSender<DictationJob>,
+    job_tx: &mpsc::UnboundedSender<WorkerJob>,
     reply_tx: &mpsc::UnboundedSender<BridgeMessage>,
 ) {
     match serde_json::from_str::<HandsetMessage>(txt) {
@@ -291,7 +291,7 @@ fn handle_control_message(
         Ok(HandsetMessage::Stop { session_id }) => {
             if active.as_ref().map(|s| s.session_id) == Some(session_id) {
                 let sess = active.take().expect("checked above");
-                let _ = job_tx.send(DictationJob {
+                let _ = job_tx.send(WorkerJob::Dictation {
                     session_id,
                     pcm_bytes: sess.pcm_bytes,
                     reply_tx: reply_tx.clone(),
@@ -312,6 +312,12 @@ fn handle_control_message(
                 debug!("Dictation Session {session_id} cancelled");
                 *active = None;
             }
+        }
+        Ok(HandsetMessage::Enter) => {
+            debug!("Handset requested Enter keypress");
+            let _ = job_tx.send(WorkerJob::Enter {
+                reply_tx: reply_tx.clone(),
+            });
         }
         Err(err) => {
             let _ = reply_tx.send(BridgeMessage::Error {

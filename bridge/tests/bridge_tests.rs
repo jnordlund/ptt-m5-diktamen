@@ -18,6 +18,7 @@ type HandsetWs = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 struct FakePaster {
     pasted: Arc<Mutex<Vec<String>>>,
+    events: Arc<Mutex<Vec<String>>>,
     delay: Duration,
     in_flight: Arc<AtomicBool>,
     overlap_detected: Arc<AtomicBool>,
@@ -27,8 +28,10 @@ struct FakePaster {
 impl FakePaster {
     fn new() -> (Self, Arc<Mutex<Vec<String>>>) {
         let pasted = Arc::new(Mutex::new(Vec::new()));
+        let events = Arc::new(Mutex::new(Vec::new()));
         let paster = Self {
             pasted: Arc::clone(&pasted),
+            events,
             delay: Duration::ZERO,
             in_flight: Arc::new(AtomicBool::new(false)),
             overlap_detected: Arc::new(AtomicBool::new(false)),
@@ -42,6 +45,14 @@ impl FakePaster {
         paster.delay = delay;
         let overlap = Arc::clone(&paster.overlap_detected);
         (paster, pasted, overlap)
+    }
+
+    fn with_events(delay: Duration) -> (Self, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
+        let (mut paster, _) = Self::new();
+        paster.delay = delay;
+        let events = Arc::clone(&paster.events);
+        let overlap = Arc::clone(&paster.overlap_detected);
+        (paster, events, overlap)
     }
 
     fn failing(msg: &str) -> Self {
@@ -63,6 +74,21 @@ impl Paster for FakePaster {
             Err(PasteError::Failed(msg.clone()))
         } else {
             self.pasted.lock().unwrap().push(text.to_string());
+            self.events.lock().unwrap().push(format!("paste:{text}"));
+            Ok(())
+        };
+        self.in_flight.store(false, Ordering::SeqCst);
+        res
+    }
+
+    fn send_enter(&self) -> Result<(), PasteError> {
+        if self.in_flight.swap(true, Ordering::SeqCst) {
+            self.overlap_detected.store(true, Ordering::SeqCst);
+        }
+        let res = if let Some(msg) = &self.fail_with {
+            Err(PasteError::Failed(msg.clone()))
+        } else {
+            self.events.lock().unwrap().push("enter".to_string());
             Ok(())
         };
         self.in_flight.store(false, Ordering::SeqCst);
@@ -455,6 +481,67 @@ async fn transcribe_error_leaves_paster_untouched() {
     assert_eq!(reply["session_id"], 31);
     assert_eq!(reply["code"], "transcribe_failed");
     assert!(pasted.lock().unwrap().is_empty());
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn enter_message_is_serialized_after_pending_dictation_paste() {
+    let (fake, _) = FakeTranscriber::with_responses(
+        "fake-pianissimo",
+        vec!["Skicka detta."],
+        "",
+        Duration::from_millis(30),
+    );
+    let (paster, events, overlap) = FakePaster::with_events(Duration::from_millis(30));
+    let bridge = Bridge::bind(test_config(), Arc::new(fake), Arc::new(paster))
+        .await
+        .expect("bind bridge");
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+
+    let (mut ws, _) = connect_handset(addr).await;
+
+    // Stream a Dictation Session and immediately follow with Enter before paste completes.
+    stream_dictation_session(&mut ws, 40, &synth_sine_pcm_i16(8_000, 8_000)).await;
+    ws.send(Message::Text(r#"{"type":"enter"}"#.into()))
+        .await
+        .unwrap();
+
+    let reply = recv_json(&mut ws).await;
+    assert_eq!(reply["type"], "result");
+    assert_eq!(reply["session_id"], 40);
+
+    // Give the serialized worker a moment to finish the queued Enter job.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(*events.lock().unwrap(), vec!["paste:Skicka detta.", "enter"]);
+    assert!(!overlap.load(Ordering::SeqCst), "paste and enter must not overlap");
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn enter_message_reports_paste_failed_when_paster_errors() {
+    let (fake, _) = FakeTranscriber::new("fake-pianissimo", "Hej.");
+    let bridge = Bridge::bind(
+        test_config(),
+        Arc::new(fake),
+        Arc::new(FakePaster::failing("accessibility denied")),
+    )
+    .await
+    .expect("bind bridge");
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+
+    let (mut ws, _) = connect_handset(addr).await;
+    ws.send(Message::Text(r#"{"type":"enter"}"#.into()))
+        .await
+        .unwrap();
+
+    let reply = recv_json(&mut ws).await;
+    assert_eq!(reply["type"], "error");
+    assert!(reply.get("session_id").is_none());
+    assert_eq!(reply["code"], "paste_failed");
 
     handle.shutdown().await;
 }

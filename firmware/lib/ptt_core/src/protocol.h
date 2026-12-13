@@ -41,6 +41,8 @@ std::string encode_stop(uint64_t session_id);
 
 std::string encode_cancel(uint64_t session_id);
 
+std::string encode_enter();
+
 std::optional<BridgeEvent> parse_bridge_message(const std::string& json);
 
 } // namespace ptt

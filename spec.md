@@ -95,6 +95,7 @@ sequenceDiagram
   - `{"type":"start","session_id":42,"sample_rate":16000,"battery_pct":84}`
   - `{"type":"stop","session_id":42}`
   - `{"type":"cancel","session_id":42}`
+  - `{"type":"enter"}` *(skickar `Return`-tangenttryckning via **Bridge** i aktivt fönster)*
 
 ---
 
@@ -129,7 +130,8 @@ sequenceDiagram
   - **Håll inne `BtnA`:** Push-to-Talk (**Dictation Session**).
   - **Tryck `BtnB` *under* inspelning:** **Avbryt (`cancel`)** – kastar buffert, skickar `cancel`, spelar Cancel-**Chirp**, visar `"Avbruten"`, ignorerar `BtnA` tills släppt.
   - **Dubbelklick `BtnB` i vila:** Växla **Chirp**-ljud På/Tyst (sparas i NVS/`Preferences`).
-  - **Enkelklick `BtnB` i vila:** Väck skärmen i `5 s` för att kolla batteri och **Bridge**-status.
+  - **Enkelklick `BtnB` när skärmen är släckt:** Väck skärmen i `5 s` för att kolla batteri och **Bridge**-status (skickar **inte** `enter`).
+  - **Enkelklick `BtnB` när skärmen är tänd (ej under inspelning):** Skicka `{"type":"enter"}` till **Bridge** för att bekräfta/skicka inmatad text med `Return`.
 
 ---
 
@@ -147,11 +149,12 @@ sequenceDiagram
 - **Tystnads- & kortklippsfilter:** Avvisa klipp kortare än `min_duration_ms = 250` (`too_short`) eller under normaliserad RMS-tröskel `min_rms = 0.005` (`silence`, kalibreras mot fysiska StickS3). Rör aldrig urklippet om Pianissimo returnerar tomt/whitespace (`blank`).
 - **Samtidighet:** En aktiv **Handset**-anslutning åt gången (ny giltig anslutning ersätter en gammal hängande). **Dictation Sessions** serialiseras i en kö så snabba knapptryck i rad aldrig tappar tal eller krockar vid urklippsåterställning.
 
-### Urklippsbevarande Inklistring (`Cmd+V`)
+### Urklippsbevarande Inklistring (`Cmd+V`) & `Return`
 1. Läs och spara samtliga `NSPasteboardItem` (alla UTI-typer och rå `NSData` så bilder/rik text/filer bevaras).
 2. Skriv transkriberad text som UTF-8 (`trailing_space = false` som default, konfigurerbart).
 3. Skicka `Cmd+V` (keycode `0x09` + Command-flagga) via `CGEventPost(HID)`.
 4. Vänta `restore_delay_ms = 150` (konfigurerbart) och återställ ursprungligt `NSPasteboard`.
+5. Vid `{"type":"enter"}` från **Handset** skickas en vanlig `Return`-tangenttryckning (keycode `0x24`, inga modifierare) via `CGEventPost(HID)` utan att röra `NSPasteboard` (serialiserat efter eventuella pågående **Dictation Sessions** i arbetskön så inklistring alltid hinner klart före `Return`).
 
 ### Konfiguration & `launchd`
 - Default sökväg: `~/.config/ptt-m5-diktamen/config.toml` (överskrivbar med `--config <path>`).

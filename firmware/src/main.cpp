@@ -119,7 +119,20 @@ void loop() {
         }
     }
 
-    // 3. BtnB double-clicked while idle -> toggle Chirp mute and persist to NVS.
+    // 3. BtnB single-click while awake -> send Enter to Bridge;
+    //    BtnB double-click while idle -> toggle Chirp mute and persist to NVS.
+    if (M5.BtnB.wasSingleClicked()) {
+        bool queued_enter = false;
+        if (ptt::MutexGuard lock(g_state_mutex); lock) {
+            // Backlight idle sleep lands in #12; screen is always awake until then.
+            constexpr bool kScreenAwake = true;
+            queued_enter = g_controller->on_button_b_single_click(kScreenAwake);
+        }
+        if (queued_enter) {
+            Serial.println("[handset] BtnB single-click -> queued Enter");
+        }
+    }
+
     if (M5.BtnB.wasDoubleClicked()) {
         bool toggled = false;
         bool new_muted = false;
