@@ -13,6 +13,7 @@
 #include "net.h"
 #include "session_controller.h"
 #include "ui.h"
+#include "ui_logic.h"
 
 namespace {
 
@@ -36,6 +37,20 @@ std::optional<uint8_t> read_battery_pct() {
     return static_cast<uint8_t>(level);
 }
 
+bool read_is_charging() {
+    return M5.Power.isCharging() == m5::Power_Class::is_charging_t::is_charging;
+}
+
+ptt::ConnectionState resolve_connection_state(bool bridge_ready, bool wifi_connected) {
+    if (bridge_ready) {
+        return ptt::ConnectionState::Ready;
+    }
+    if (wifi_connected) {
+        return ptt::ConnectionState::Connecting;
+    }
+    return ptt::ConnectionState::Offline;
+}
+
 SemaphoreHandle_t g_state_mutex = nullptr;
 Preferences g_prefs;
 bool g_prefs_ready = false;
@@ -43,6 +58,9 @@ std::unique_ptr<ptt::SessionController> g_controller;
 std::unique_ptr<ptt::HandsetAudio> g_audio;
 std::unique_ptr<ptt::BridgeLink> g_bridge_link;
 ptt::HandsetUi g_ui;
+ptt::BacklightController g_backlight(ptt::config::kIdleBacklightTimeoutMs,
+                                     ptt::config::kWakeDisplayDurationMs);
+bool g_btn_b_woke_screen = false;
 bool g_boot_ok = false;
 
 } // namespace
@@ -54,6 +72,7 @@ void setup() {
     Serial.println("[handset] Booting StickS3 Handset");
 
     g_ui.begin();
+    g_backlight.reset_at_boot(millis());
 
     g_state_mutex = xSemaphoreCreateMutex();
     g_controller = std::make_unique<ptt::SessionController>(make_session_config());
@@ -70,9 +89,12 @@ void setup() {
     }
 
     if (g_state_mutex == nullptr || !g_audio->begin()) {
-        ptt::UiSnapshot fatal{};
-        fatal.phase = ptt::UiPhase::Error;
-        fatal.text = "Audio/PSRAM fel";
+        ptt::UiFrame fatal{};
+        fatal.session.phase = ptt::UiPhase::Error;
+        fatal.session.text = "Audio/PSRAM fel";
+        fatal.battery_pct = read_battery_pct();
+        fatal.charging = read_is_charging();
+        fatal.now_ms = millis();
         g_ui.render(fatal);
         return;
     }
@@ -80,9 +102,12 @@ void setup() {
     g_bridge_link = std::make_unique<ptt::BridgeLink>(
         *g_controller, *g_audio->ring_buffer(), g_state_mutex);
     if (!g_bridge_link->start()) {
-        ptt::UiSnapshot fatal{};
-        fatal.phase = ptt::UiPhase::Error;
-        fatal.text = "Natverksfel";
+        ptt::UiFrame fatal{};
+        fatal.session.phase = ptt::UiPhase::Error;
+        fatal.session.text = "Nätverksfel";
+        fatal.battery_pct = read_battery_pct();
+        fatal.charging = read_is_charging();
+        fatal.now_ms = millis();
         g_ui.render(fatal);
         return;
     }
@@ -107,26 +132,41 @@ void loop() {
         }
     }
 
-    // 2. BtnB pressed during an active Dictation Session -> cancel immediately.
+    // 2. BtnB pressed:
+    //    - During an active Dictation Session -> cancel immediately.
+    //    - Outside capture -> wake backlight (5 s if asleep, keeping Enter suppressed on wake).
     if (M5.BtnB.wasPressed()) {
-        if (g_audio->is_capturing()) {
+        const bool audio_capturing = g_audio->is_capturing();
+        if (audio_capturing) {
             // Stop DMA & end Mic first so no trailing DMA chunks land after discard().
             g_audio->stop_capture();
             (void)g_audio->consume_captured_bytes();
         }
+        bool controller_was_capturing = audio_capturing;
         if (ptt::MutexGuard lock(g_state_mutex); lock) {
+            controller_was_capturing = controller_was_capturing || g_controller->is_capturing();
             g_controller->on_button_b_down(now_ms, *g_audio->ring_buffer());
+        }
+        if (controller_was_capturing) {
+            g_backlight.on_activity(now_ms);
+            g_btn_b_woke_screen = false;
+        } else {
+            const bool was_awake = g_backlight.on_user_wake(now_ms);
+            g_btn_b_woke_screen = !was_awake;
+            if (!was_awake) {
+                Serial.println("[handset] BtnB woke screen for 5 s");
+            }
         }
     }
 
-    // 3. BtnB single-click while awake -> send Enter to Bridge;
+    // 3. BtnB single-click while awake -> send Enter to Bridge (asleep click only woke screen);
     //    BtnB double-click while idle -> toggle Chirp mute and persist to NVS.
     if (M5.BtnB.wasSingleClicked()) {
+        const bool screen_awake_before_click = !g_btn_b_woke_screen;
+        g_btn_b_woke_screen = false;
         bool queued_enter = false;
         if (ptt::MutexGuard lock(g_state_mutex); lock) {
-            // Backlight idle sleep lands in #12; screen is always awake until then.
-            constexpr bool kScreenAwake = true;
-            queued_enter = g_controller->on_button_b_single_click(kScreenAwake);
+            queued_enter = g_controller->on_button_b_single_click(screen_awake_before_click);
         }
         if (queued_enter) {
             Serial.println("[handset] BtnB single-click -> queued Enter");
@@ -134,6 +174,8 @@ void loop() {
     }
 
     if (M5.BtnB.wasDoubleClicked()) {
+        g_btn_b_woke_screen = false;
+        g_backlight.on_activity(now_ms);
         bool toggled = false;
         bool new_muted = false;
         if (ptt::MutexGuard lock(g_state_mutex); lock) {
@@ -150,8 +192,10 @@ void loop() {
         }
     }
 
-    // 4. BtnA pressed -> start Dictation Session, play Start-Chirp, and open Mic capture.
+    // 4. BtnA pressed -> wake screen, start Dictation Session, play Start-Chirp, and open Mic.
     if (M5.BtnA.wasPressed()) {
+        g_backlight.on_activity(now_ms);
+        g_ui.set_backlight(true);
         bool should_capture = false;
         bool muted_for_start = false;
         if (ptt::MutexGuard lock(g_state_mutex); lock) {
@@ -207,20 +251,32 @@ void loop() {
         }
     }
 
-    // 7. Render UI immediately, then play any pending half-duplex Chirp (Stop / Cancel / Error).
-    ptt::UiSnapshot snap{};
+    // 7. Update backlight idle sleep (15 s idle / 5 s BtnB wake), render UI, then play Chirp.
+    ptt::UiFrame frame{};
     ptt::ChirpKind pending_chirp = ptt::ChirpKind::None;
     bool muted = false;
     if (ptt::MutexGuard lock(g_state_mutex); lock) {
-        const uint32_t ui_now = millis();
-        snap = g_controller->ui_snapshot(ui_now);
+        frame.now_ms = millis();
+        frame.session = g_controller->ui_snapshot(frame.now_ms);
         muted = g_controller->is_muted();
         if (!g_audio->is_capturing()) {
             pending_chirp = g_controller->take_pending_chirp();
         }
     }
 
-    g_ui.render(snap);
+    const bool is_idle = (frame.session.phase == ptt::UiPhase::Ready ||
+                          frame.session.phase == ptt::UiPhase::Connecting);
+    g_backlight.tick(frame.now_ms, is_idle);
+    g_ui.set_backlight(g_backlight.is_awake());
+
+    if (g_backlight.is_awake()) {
+        frame.connection =
+            resolve_connection_state(frame.session.bridge_ready, g_bridge_link->is_wifi_connected());
+        frame.battery_pct = read_battery_pct();
+        frame.charging = read_is_charging();
+        frame.raw_vu_level = g_audio->latest_vu_level();
+        g_ui.render(frame);
+    }
 
     if (pending_chirp != ptt::ChirpKind::None) {
         g_audio->play_chirp(pending_chirp, muted);

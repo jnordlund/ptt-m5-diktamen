@@ -31,6 +31,7 @@ public:
 
     bool is_capturing() const { return capturing_.load(std::memory_order_acquire); }
     size_t consume_captured_bytes();
+    float latest_vu_level() const { return latest_vu_level_.load(std::memory_order_acquire); }
 
     PcmRingBuffer* ring_buffer() { return ring_.get(); }
 
@@ -71,6 +72,7 @@ private:
     std::atomic<bool> capturing_{false};
     std::atomic<int> in_flight_{0};
     std::atomic<size_t> captured_bytes_delta_{0};
+    std::atomic<float> latest_vu_level_{0.0f};
 };
 
 } // namespace ptt

@@ -6,6 +6,7 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -22,6 +23,7 @@ public:
                SemaphoreHandle_t state_mutex);
 
     bool start();
+    bool is_wifi_connected() const { return wifi_connected_.load(std::memory_order_acquire); }
 
 private:
     static void task_entry(void* param);
@@ -43,6 +45,7 @@ private:
     TaskHandle_t task_handle_ = nullptr;
 
     bool mdns_started_ = false;
+    std::atomic<bool> wifi_connected_{false};
     bool ws_configured_ = false;
     bool needs_rediscovery_ = true;
     uint32_t next_discovery_ms_ = 0;

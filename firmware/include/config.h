@@ -39,9 +39,14 @@ inline constexpr uint32_t kWsHeartbeatTimeoutMs = 3000;
 inline constexpr uint8_t kWsHeartbeatDisconnectCount = 2;
 inline constexpr uint32_t kWsReconnectIntervalMs = 2000;
 
-// Minimal MVP UI durations
+// UI & backlight timing
 inline constexpr uint32_t kResultDisplayMs = 4000;
 inline constexpr uint32_t kNoticeDisplayMs = 2000;
+inline constexpr uint32_t kIdleBacklightTimeoutMs = 15000;
+inline constexpr uint32_t kWakeDisplayDurationMs = 5000;
+inline constexpr uint32_t kUiFrameIntervalMs = 33; // ~30 FPS live VU-meter
+inline constexpr uint8_t kDisplayBrightnessAwake = 180;
+inline constexpr uint8_t kLowBatteryWarningPct = 15;
 
 // NVS preferences (Chirp volume constants live in ptt_core/chirp_policy.h)
 inline constexpr const char* kNvsNamespace = "ptt_handset";

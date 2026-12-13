@@ -1,7 +1,11 @@
 #include "ui.h"
 
 #include <M5Unified.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+
+#include "config.h"
 
 namespace ptt {
 
@@ -9,123 +13,443 @@ namespace {
 
 constexpr int kScreenWidth = 135;
 constexpr int kScreenHeight = 240;
+constexpr int kTopBarHeight = 24;
+constexpr int kBodyTop = kTopBarHeight + 1;
+constexpr int kBodyHeight = kScreenHeight - kBodyTop;
 
-struct PhaseStyle {
-    uint16_t bg;
-    uint16_t accent;
-    const char* title;
-};
+constexpr int kVuSegmentCount = 12;
+constexpr size_t kPreviewCharsPerLine = 16;
+constexpr size_t kPreviewMaxLines = 6;
+constexpr size_t kNoticeCharsPerLine = 15;
+constexpr size_t kNoticeMaxLines = 5;
 
-PhaseStyle style_for_phase(UiPhase phase) {
-    switch (phase) {
-        case UiPhase::Connecting:
-            return {TFT_BLACK, TFT_YELLOW, "ANSLUTER..."};
-        case UiPhase::Ready:
-            return {TFT_BLACK, TFT_GREEN, "REDO"};
-        case UiPhase::OnAir:
-            return {M5.Display.color565(64, 0, 0), TFT_RED, "ON AIR"};
-        case UiPhase::Transcribing:
-            return {M5.Display.color565(0, 24, 56), TFT_CYAN, "Transkriberar"};
-        case UiPhase::Result:
-            return {M5.Display.color565(0, 44, 16), TFT_GREEN, "KLAR"};
-        case UiPhase::Empty:
-            return {M5.Display.color565(48, 36, 0), TFT_YELLOW, "TOMT"};
-        case UiPhase::Cancelled:
-            return {M5.Display.color565(40, 24, 48), TFT_LIGHTGREY, "AVBRUTEN"};
-        case UiPhase::Error:
-            return {M5.Display.color565(64, 12, 0), TFT_ORANGE, "FEL"};
+uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
+    return static_cast<uint16_t>(((r & 0xF8U) << 8) | ((g & 0xFCU) << 3) | (b >> 3));
+}
+
+const uint16_t kColorTopBarBg = rgb565(18, 22, 30);
+const uint16_t kColorDivider = rgb565(46, 54, 68);
+const uint16_t kColorIdleBg = rgb565(10, 13, 18);
+const uint16_t kColorOnAirBg = rgb565(52, 6, 8);
+const uint16_t kColorTranscribingBg = rgb565(8, 22, 46);
+const uint16_t kColorResultBg = rgb565(6, 36, 18);
+const uint16_t kColorEmptyBg = rgb565(44, 34, 6);
+const uint16_t kColorCancelledBg = rgb565(34, 22, 44);
+const uint16_t kColorErrorBg = rgb565(56, 14, 6);
+const uint16_t kColorMutedText = rgb565(152, 162, 178);
+const uint16_t kColorDimText = rgb565(112, 122, 138);
+const uint16_t kColorVuOff = rgb565(42, 18, 20);
+const uint16_t kColorGreen = rgb565(46, 213, 115);
+const uint16_t kColorYellow = rgb565(255, 200, 48);
+const uint16_t kColorRed = rgb565(255, 71, 87);
+const uint16_t kColorCyan = rgb565(72, 198, 255);
+const uint16_t kColorOrange = rgb565(255, 140, 50);
+
+uint16_t connection_dot_color(ConnectionState state) {
+    switch (state) {
+        case ConnectionState::Ready:
+            return kColorGreen;
+        case ConnectionState::Connecting:
+            return kColorYellow;
+        case ConnectionState::Offline:
+            return kColorRed;
     }
-    return {TFT_BLACK, TFT_WHITE, ""};
+    return kColorRed;
 }
 
 } // namespace
 
 void HandsetUi::begin() {
     M5.Display.setRotation(0); // Portrait 135x240
-    M5.Display.setTextWrap(true, true);
-    M5.Display.setFont(&fonts::DejaVu12);
-    M5.Display.fillScreen(TFT_BLACK);
+    M5.Display.setBrightness(config::kDisplayBrightnessAwake);
+    M5.Display.fillScreen(kColorIdleBg);
+
+    canvas_.setColorDepth(16);
+    canvas_.setPsram(true);
+    canvas_ready_ = (canvas_.createSprite(kScreenWidth, kScreenHeight) != nullptr);
+    if (!canvas_ready_) {
+        // Fallback to internal RAM if PSRAM sprite allocation failed.
+        canvas_.setPsram(false);
+        canvas_ready_ = (canvas_.createSprite(kScreenWidth, kScreenHeight) != nullptr);
+    }
+
+    backlight_awake_ = true;
+    vu_meter_.reset();
+    last_dynamic_frame_ms_ = 0;
     last_rendered_.reset();
 }
 
-void HandsetUi::render(const UiSnapshot& snap) {
+void HandsetUi::set_backlight(bool awake) {
+    if (backlight_awake_ == awake) {
+        return;
+    }
+    backlight_awake_ = awake;
+    if (awake) {
+        M5.Display.wakeup();
+        M5.Display.setBrightness(config::kDisplayBrightnessAwake);
+        last_rendered_.reset(); // Force fresh push on wake
+    } else {
+        M5.Display.setBrightness(0);
+        M5.Display.sleep();
+    }
+}
+
+void HandsetUi::render(const UiFrame& frame) {
+    if (!backlight_awake_) {
+        return;
+    }
+
+    const bool is_on_air = (frame.session.phase == UiPhase::OnAir);
+    const bool is_transcribing = (frame.session.phase == UiPhase::Transcribing);
+
+    // Rate-limit live animated views (ON AIR VU-meter / Transcribing dots) to ~30 FPS.
+    if (is_on_air || is_transcribing) {
+        if (last_rendered_.has_value() &&
+            last_rendered_->phase == frame.session.phase &&
+            static_cast<uint32_t>(frame.now_ms - last_dynamic_frame_ms_) < config::kUiFrameIntervalMs) {
+            return;
+        }
+        last_dynamic_frame_ms_ = frame.now_ms;
+    }
+
+    float smooth_vu = 0.0f;
+    if (is_on_air) {
+        smooth_vu = vu_meter_.update(frame.raw_vu_level);
+    } else {
+        vu_meter_.reset();
+    }
+
+    const uint8_t vu_step =
+        is_on_air ? static_cast<uint8_t>(std::lround(smooth_vu * 24.0f)) : 0;
+    const uint8_t anim_step =
+        is_transcribing ? static_cast<uint8_t>((frame.now_ms / 300U) % 4U) : 0;
+
     const RenderedState next{
-        snap.phase,
-        snap.bridge_ready,
-        snap.buffering,
-        snap.muted,
-        snap.elapsed_ms / 1000,
-        snap.text,
-        snap.latency_ms,
+        frame.session.phase,
+        frame.connection,
+        frame.session.buffering,
+        frame.session.muted,
+        frame.battery_pct,
+        frame.charging,
+        frame.session.elapsed_ms / 1000U,
+        vu_step,
+        anim_step,
+        frame.session.text,
+        frame.session.latency_ms,
     };
+
     if (last_rendered_.has_value() && *last_rendered_ == next) {
         return;
     }
     last_rendered_ = next;
 
-    const PhaseStyle style = style_for_phase(snap.phase);
-
-    M5.Display.startWrite();
-    M5.Display.fillScreen(style.bg);
-    M5.Display.drawRect(0, 0, kScreenWidth, kScreenHeight, style.accent);
-    M5.Display.fillCircle(12, 14, 5, snap.bridge_ready ? TFT_GREEN : TFT_YELLOW);
-    if (snap.muted) {
-        M5.Display.setFont(&fonts::DejaVu12);
-        M5.Display.setTextColor(TFT_LIGHTGREY, style.bg);
-        M5.Display.setCursor(86, 8);
-        M5.Display.print("TYST");
+    if (!canvas_ready_) {
+        return;
     }
 
-    M5.Display.setFont(&fonts::DejaVu18);
-    M5.Display.setTextColor(style.accent, style.bg);
-    M5.Display.setCursor(8, 34);
-    M5.Display.println(style.title);
+    canvas_.fillScreen(kColorIdleBg);
+    draw_top_bar(frame);
 
-    M5.Display.setFont(&fonts::DejaVu12);
-    M5.Display.setTextColor(TFT_WHITE, style.bg);
-    M5.Display.setCursor(8, 72);
-
-    switch (snap.phase) {
+    switch (frame.session.phase) {
         case UiPhase::Connecting:
-            M5.Display.println("Soker Bridge...");
-            break;
         case UiPhase::Ready:
-            M5.Display.println("Hall BtnA och prata");
+            draw_idle_body(frame);
             break;
-        case UiPhase::OnAir: {
-            char timer_buf[24];
-            std::snprintf(timer_buf, sizeof(timer_buf), "00:%02u / 60s",
-                          static_cast<unsigned>(next.elapsed_sec));
-            M5.Display.println(timer_buf);
-            if (snap.buffering) {
-                M5.Display.setTextColor(TFT_YELLOW, style.bg);
-                M5.Display.setCursor(8, 100);
-                M5.Display.println("BUFFRAR...");
-            }
+        case UiPhase::OnAir:
+            draw_on_air_body(frame, smooth_vu);
             break;
-        }
         case UiPhase::Transcribing:
-            M5.Display.println(snap.buffering ? "Vantar pa Bridge..." : "Bearbetar tal...");
+            draw_transcribing_body(frame, anim_step);
             break;
-        case UiPhase::Result: {
-            char lat_buf[24];
-            std::snprintf(lat_buf, sizeof(lat_buf), "%llu ms",
-                          static_cast<unsigned long long>(snap.latency_ms));
-            M5.Display.setTextColor(TFT_LIGHTGREY, style.bg);
-            M5.Display.println(lat_buf);
-            M5.Display.setTextColor(TFT_WHITE, style.bg);
-            M5.Display.setCursor(8, 96);
-            M5.Display.println(snap.text.c_str());
+        case UiPhase::Result:
+            draw_result_body(frame);
             break;
-        }
         case UiPhase::Empty:
+            draw_notice_body(frame, kColorEmptyBg, kColorYellow, "TOMT");
+            break;
         case UiPhase::Cancelled:
+            draw_notice_body(frame, kColorCancelledBg, kColorMutedText, "AVBRUTEN");
+            break;
         case UiPhase::Error:
-            M5.Display.println(snap.text.c_str());
+            draw_notice_body(frame, kColorErrorBg, kColorOrange, "FEL");
             break;
     }
 
-    M5.Display.endWrite();
+    canvas_.pushSprite(&M5.Display, 0, 0);
+}
+
+void HandsetUi::draw_top_bar(const UiFrame& frame) {
+    canvas_.fillRect(0, 0, kScreenWidth, kTopBarHeight, kColorTopBarBg);
+    canvas_.drawFastHLine(0, kTopBarHeight, kScreenWidth, kColorDivider);
+
+    // Connection status dot: green = ready, yellow = connecting, red = offline
+    canvas_.fillCircle(12, 12, 5, connection_dot_color(frame.connection));
+
+    // Mute icon when Chirps are muted
+    if (frame.session.muted) {
+        draw_mute_icon(26, 6, kColorOrange);
+    }
+
+    // Battery percentage (red below 15%) + battery fill & USB-C charging icon
+    draw_battery(kScreenWidth - 6, 6, frame.battery_pct, frame.charging);
+}
+
+void HandsetUi::draw_mute_icon(int x, int y, uint16_t color) {
+    // Speaker body + cone
+    canvas_.fillRect(x, y + 4, 3, 5, color);
+    canvas_.fillTriangle(x + 3, y + 4, x + 7, y + 1, x + 7, y + 11, color);
+    canvas_.fillRect(x + 3, y + 4, 4, 5, color);
+    // Diagonal mute slash
+    canvas_.drawLine(x - 1, y + 11, x + 11, y + 1, kColorRed);
+    canvas_.drawLine(x, y + 11, x + 12, y + 1, kColorRed);
+}
+
+void HandsetUi::draw_battery(int right_x, int y, std::optional<uint8_t> pct, bool charging) {
+    const bool low_battery = pct.has_value() && (*pct < config::kLowBatteryWarningPct);
+    const uint16_t text_color = low_battery ? kColorRed : TFT_WHITE;
+    const uint16_t fill_color = charging ? kColorYellow : (low_battery ? kColorRed : kColorGreen);
+
+    // Battery outline on the far right (18x10 + 2 px nub)
+    const int icon_w = 18;
+    const int icon_h = 10;
+    const int icon_x = right_x - icon_w - 2;
+    const int icon_y = y + 1;
+    canvas_.drawRect(icon_x, icon_y, icon_w, icon_h, kColorMutedText);
+    canvas_.fillRect(icon_x + icon_w, icon_y + 3, 2, 4, kColorMutedText);
+
+    if (pct.has_value()) {
+        const int inner_max = icon_w - 4;
+        const int fill_w = (static_cast<int>(*pct) * inner_max + 50) / 100;
+        if (fill_w > 0) {
+            canvas_.fillRect(icon_x + 2, icon_y + 2, fill_w, icon_h - 4, fill_color);
+        }
+    }
+
+    int text_right = icon_x - 4;
+
+    // USB-C charging bolt icon to the left of the battery outline
+    if (charging) {
+        const int bx = text_right - 7;
+        const int by = y + 1;
+        canvas_.drawLine(bx + 4, by, bx + 1, by + 5, kColorYellow);
+        canvas_.drawLine(bx + 1, by + 5, bx + 5, by + 5, kColorYellow);
+        canvas_.drawLine(bx + 5, by + 5, bx + 2, by + 10, kColorYellow);
+        text_right = bx - 3;
+    }
+
+    // Battery percentage text
+    char pct_buf[8];
+    if (pct.has_value()) {
+        std::snprintf(pct_buf, sizeof(pct_buf), "%u%%", static_cast<unsigned>(*pct));
+    } else {
+        std::snprintf(pct_buf, sizeof(pct_buf), "--%%");
+    }
+
+    canvas_.setFont(&fonts::DejaVu12);
+    canvas_.setTextDatum(textdatum_t::middle_right);
+    canvas_.setTextColor(text_color, kColorTopBarBg);
+    canvas_.drawString(pct_buf, text_right, y + 6);
+    canvas_.setTextDatum(textdatum_t::top_left);
+}
+
+void HandsetUi::draw_idle_body(const UiFrame& frame) {
+    canvas_.fillRect(0, kBodyTop, kScreenWidth, kBodyHeight, kColorIdleBg);
+
+    const bool ready = (frame.connection == ConnectionState::Ready);
+    const bool offline = (frame.connection == ConnectionState::Offline);
+    const uint16_t accent = connection_dot_color(frame.connection);
+    const char* title = ready ? "REDO" : (offline ? "OFFLINE" : "ANSLUTER");
+    const char* subtitle = ready ? "Håll BtnA och prata"
+                                 : (offline ? "Inget Wi-Fi" : "Söker Bridge...");
+
+    // Centered status badge
+    canvas_.drawRoundRect(10, 56, kScreenWidth - 20, 44, 8, accent);
+    canvas_.setFont(&fonts::DejaVu18);
+    canvas_.setTextDatum(textdatum_t::middle_center);
+    canvas_.setTextColor(accent, kColorIdleBg);
+    canvas_.drawString(title, kScreenWidth / 2, 78);
+
+    // Swedish UTF-8 subtitle
+    canvas_.setFont(&fonts::efontJA_14);
+    canvas_.setTextColor(TFT_WHITE, kColorIdleBg);
+    canvas_.drawString(subtitle, kScreenWidth / 2, 126);
+
+    // Compact control legend at the bottom
+    canvas_.setFont(&fonts::DejaVu9);
+    canvas_.setTextColor(kColorDimText, kColorIdleBg);
+    canvas_.drawString("BtnB: Enter / 2x Tyst", kScreenWidth / 2, 222);
+    canvas_.setTextDatum(textdatum_t::top_left);
+}
+
+void HandsetUi::draw_on_air_body(const UiFrame& frame, float smooth_vu) {
+    canvas_.fillRect(0, kBodyTop, kScreenWidth, kBodyHeight, kColorOnAirBg);
+    // Bold 2 px red frame around the ON AIR body
+    canvas_.drawRect(0, kBodyTop, kScreenWidth, kBodyHeight, kColorRed);
+    canvas_.drawRect(1, kBodyTop + 1, kScreenWidth - 2, kBodyHeight - 2, kColorRed);
+
+    // Header: live red dot + "ON AIR"
+    canvas_.fillCircle(24, 48, 6, kColorRed);
+    canvas_.setFont(&fonts::DejaVu18);
+    canvas_.setTextDatum(textdatum_t::middle_left);
+    canvas_.setTextColor(TFT_WHITE, kColorOnAirBg);
+    canvas_.drawString("ON AIR", 38, 49);
+
+    // Elapsed timer: "00:04 / 60s"
+    const uint32_t elapsed_sec =
+        std::min<uint32_t>(frame.session.elapsed_ms / 1000U, config::kMaxSessionDurationMs / 1000U);
+    char timer_buf[24];
+    std::snprintf(timer_buf, sizeof(timer_buf), "00:%02u / 60s",
+                  static_cast<unsigned>(elapsed_sec));
+    canvas_.setFont(&fonts::DejaVu18);
+    canvas_.setTextDatum(textdatum_t::middle_center);
+    canvas_.setTextColor(TFT_WHITE, kColorOnAirBg);
+    canvas_.drawString(timer_buf, kScreenWidth / 2, 86);
+
+    // Thin 60 s session cap progress bar
+    const int prog_x = 12;
+    const int prog_y = 104;
+    const int prog_w = kScreenWidth - 24;
+    canvas_.fillRect(prog_x, prog_y, prog_w, 3, kColorVuOff);
+    const int prog_fill = static_cast<int>(
+        (std::min<uint32_t>(frame.session.elapsed_ms, config::kMaxSessionDurationMs) *
+         static_cast<uint32_t>(prog_w)) /
+        config::kMaxSessionDurationMs);
+    if (prog_fill > 0) {
+        canvas_.fillRect(prog_x, prog_y, prog_fill, 3, kColorRed);
+    }
+
+    // Live ~30 FPS 12-segment VU-meter (green -> yellow -> red)
+    const int vu_x = 10;
+    const int vu_y = 120;
+    const int seg_w = 7;
+    const int seg_gap = 3;
+    const int seg_h = 34;
+    const int lit_count = static_cast<int>(std::lround(smooth_vu * static_cast<float>(kVuSegmentCount)));
+
+    for (int i = 0; i < kVuSegmentCount; ++i) {
+        const int sx = vu_x + i * (seg_w + seg_gap);
+        const bool lit = (i < lit_count);
+        uint16_t color = kColorVuOff;
+        if (lit) {
+            if (i < 7) {
+                color = kColorGreen;
+            } else if (i < 10) {
+                color = kColorYellow;
+            } else {
+                color = kColorRed;
+            }
+        }
+        // Subtle ascending height curve across segments for classic VU feel
+        const int h = 14 + ((seg_h - 14) * (i + 1)) / kVuSegmentCount;
+        const int sy = vu_y + (seg_h - h);
+        canvas_.fillRoundRect(sx, sy, seg_w, h, 2, color);
+    }
+
+    // Yellow BUFFRAR badge when capturing offline / reconnecting
+    if (frame.session.buffering) {
+        canvas_.fillRoundRect(20, 170, kScreenWidth - 40, 24, 6, kColorYellow);
+        canvas_.setFont(&fonts::DejaVu12);
+        canvas_.setTextColor(TFT_BLACK, kColorYellow);
+        canvas_.drawString("BUFFRAR", kScreenWidth / 2, 182);
+    }
+
+    canvas_.setFont(&fonts::DejaVu9);
+    canvas_.setTextColor(kColorMutedText, kColorOnAirBg);
+    canvas_.drawString("BtnB: Avbryt", kScreenWidth / 2, 222);
+    canvas_.setTextDatum(textdatum_t::top_left);
+}
+
+void HandsetUi::draw_transcribing_body(const UiFrame& frame, uint8_t anim_step) {
+    canvas_.fillRect(0, kBodyTop, kScreenWidth, kBodyHeight, kColorTranscribingBg);
+    canvas_.drawRect(0, kBodyTop, kScreenWidth, kBodyHeight, kColorCyan);
+
+    canvas_.setFont(&fonts::efontJA_14);
+    canvas_.setTextDatum(textdatum_t::middle_center);
+    canvas_.setTextColor(TFT_WHITE, kColorTranscribingBg);
+    canvas_.drawString(frame.session.buffering ? "Väntar på Bridge..." : "Transkriberar...",
+                       kScreenWidth / 2, 108);
+
+    // 3 animated progress dots
+    for (int i = 0; i < 3; ++i) {
+        const int dx = (kScreenWidth / 2) + (i - 1) * 18;
+        const bool active = (anim_step == static_cast<uint8_t>(i + 1));
+        canvas_.fillCircle(dx, 138, active ? 5 : 3, active ? kColorCyan : kColorDivider);
+    }
+
+    canvas_.setTextDatum(textdatum_t::top_left);
+}
+
+void HandsetUi::draw_result_body(const UiFrame& frame) {
+    canvas_.fillRect(0, kBodyTop, kScreenWidth, kBodyHeight, kColorResultBg);
+    canvas_.drawRect(0, kBodyTop, kScreenWidth, kBodyHeight, kColorGreen);
+
+    // Green checkmark + latency_ms header row
+    const int cx = 14;
+    const int cy = 42;
+    canvas_.drawLine(cx, cy + 4, cx + 4, cy + 8, kColorGreen);
+    canvas_.drawLine(cx + 1, cy + 4, cx + 5, cy + 8, kColorGreen);
+    canvas_.drawLine(cx + 4, cy + 8, cx + 12, cy, kColorGreen);
+    canvas_.drawLine(cx + 5, cy + 8, cx + 13, cy, kColorGreen);
+
+    canvas_.setFont(&fonts::DejaVu12);
+    canvas_.setTextDatum(textdatum_t::middle_left);
+    canvas_.setTextColor(kColorGreen, kColorResultBg);
+    canvas_.drawString("KLAR", 32, cy + 4);
+
+    char lat_buf[24];
+    std::snprintf(lat_buf, sizeof(lat_buf), "%llu ms",
+                  static_cast<unsigned long long>(frame.session.latency_ms));
+    canvas_.setTextDatum(textdatum_t::middle_right);
+    canvas_.setTextColor(kColorMutedText, kColorResultBg);
+    canvas_.drawString(lat_buf, kScreenWidth - 8, cy + 4);
+
+    canvas_.drawFastHLine(8, 58, kScreenWidth - 16, kColorDivider);
+
+    // Word-wrapped Swedish UTF-8 preview (åäöÅÄÖ) up to 6 lines with "..." truncation
+    const auto lines =
+        wrap_utf8_preview(frame.session.text, kPreviewCharsPerLine, kPreviewMaxLines);
+    canvas_.setFont(&fonts::efontJA_14);
+    canvas_.setTextDatum(textdatum_t::top_left);
+    canvas_.setTextColor(TFT_WHITE, kColorResultBg);
+
+    int y = 66;
+    constexpr int kLineStepPx = 22;
+    for (const auto& line : lines) {
+        canvas_.drawString(line.c_str(), 8, y);
+        y += kLineStepPx;
+    }
+
+    canvas_.setFont(&fonts::DejaVu9);
+    canvas_.setTextDatum(textdatum_t::middle_center);
+    canvas_.setTextColor(kColorDimText, kColorResultBg);
+    canvas_.drawString("BtnB: Skicka Enter", kScreenWidth / 2, 224);
+    canvas_.setTextDatum(textdatum_t::top_left);
+}
+
+void HandsetUi::draw_notice_body(const UiFrame& frame,
+                                 uint16_t bg,
+                                 uint16_t accent,
+                                 const char* title) {
+    canvas_.fillRect(0, kBodyTop, kScreenWidth, kBodyHeight, bg);
+    canvas_.drawRect(0, kBodyTop, kScreenWidth, kBodyHeight, accent);
+
+    canvas_.setFont(&fonts::DejaVu18);
+    canvas_.setTextDatum(textdatum_t::middle_center);
+    canvas_.setTextColor(accent, bg);
+    canvas_.drawString(title, kScreenWidth / 2, 68);
+
+    const auto lines =
+        wrap_utf8_preview(frame.session.text, kNoticeCharsPerLine, kNoticeMaxLines);
+    canvas_.setFont(&fonts::efontJA_14);
+    canvas_.setTextColor(TFT_WHITE, bg);
+
+    int y = 104;
+    constexpr int kLineStepPx = 22;
+    for (const auto& line : lines) {
+        canvas_.drawString(line.c_str(), kScreenWidth / 2, y);
+        y += kLineStepPx;
+    }
+    canvas_.setTextDatum(textdatum_t::top_left);
 }
 
 } // namespace ptt

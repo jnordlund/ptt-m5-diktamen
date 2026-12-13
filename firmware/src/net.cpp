@@ -123,6 +123,7 @@ void BridgeLink::run_loop() {
 
 bool BridgeLink::ensure_wifi_connected() {
     if (WiFi.status() == WL_CONNECTED) {
+        wifi_connected_.store(true, std::memory_order_release);
         if (!mdns_started_) {
             mdns_started_ = MDNS.begin("ptt-handset");
             Serial.printf("[net] Wi-Fi connected (%s), IP=%s, mDNS=%s\n",
@@ -133,9 +134,12 @@ bool BridgeLink::ensure_wifi_connected() {
         return true;
     }
 
+    wifi_connected_.store(false, std::memory_order_release);
     mdns_started_ = false;
     const uint8_t status = wifi_multi_.run(5000);
-    return status == WL_CONNECTED;
+    const bool connected = (status == WL_CONNECTED);
+    wifi_connected_.store(connected, std::memory_order_release);
+    return connected;
 }
 
 bool BridgeLink::discover_bridge(std::string& host_out, uint16_t& port_out) {
