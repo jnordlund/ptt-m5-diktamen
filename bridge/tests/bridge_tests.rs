@@ -1,0 +1,337 @@
+use futures_util::{SinkExt, StreamExt};
+use ptt_bridge::config::Config;
+use ptt_bridge::transcriber::{TranscribeError, Transcriber};
+use ptt_bridge::ws::Bridge;
+use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+type HandsetWs = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+struct FakeTranscriber {
+    model_name: String,
+    responses: Arc<Mutex<VecDeque<String>>>,
+    default_response: String,
+    delay: Duration,
+    received_lengths: Arc<Mutex<Vec<usize>>>,
+}
+
+impl FakeTranscriber {
+    fn new(model_name: &str, response: &str) -> (Self, Arc<Mutex<Vec<usize>>>) {
+        Self::with_responses(model_name, vec![], response, Duration::ZERO)
+    }
+
+    fn with_responses(
+        model_name: &str,
+        responses: Vec<&str>,
+        default_response: &str,
+        delay: Duration,
+    ) -> (Self, Arc<Mutex<Vec<usize>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        (
+            Self {
+                model_name: model_name.into(),
+                responses: Arc::new(Mutex::new(
+                    responses.into_iter().map(String::from).collect(),
+                )),
+                default_response: default_response.into(),
+                delay,
+                received_lengths: Arc::clone(&log),
+            },
+            log,
+        )
+    }
+}
+
+impl Transcriber for FakeTranscriber {
+    fn model_name(&self) -> &str {
+        &self.model_name
+    }
+
+    fn transcribe(&self, pcm_f32: &[f32]) -> Result<String, TranscribeError> {
+        if !self.delay.is_zero() {
+            std::thread::sleep(self.delay);
+        }
+        self.received_lengths.lock().unwrap().push(pcm_f32.len());
+        let next = self.responses.lock().unwrap().pop_front();
+        Ok(next.unwrap_or_else(|| self.default_response.clone()))
+    }
+}
+
+fn synth_sine_pcm_i16(num_samples: usize, amplitude: i16) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(num_samples * 2);
+    for i in 0..num_samples {
+        let t = i as f32 / 16_000.0;
+        let sample = ((2.0 * std::f32::consts::PI * 440.0 * t).sin() * amplitude as f32) as i16;
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    bytes
+}
+
+fn test_config() -> Config {
+    Config::from_toml_str(
+        r#"
+bind_addr = "127.0.0.1"
+port = 0
+auth_token = "top-secret"
+"#,
+    )
+    .expect("valid test config")
+}
+
+async fn connect_raw(addr: SocketAddr, token: Option<&str>) -> Result<HandsetWs, WsError> {
+    let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    if let Some(tok) = token {
+        req.headers_mut()
+            .insert("Authorization", format!("Bearer {tok}").parse().unwrap());
+    }
+    let (ws, _) = tokio_tungstenite::connect_async(req).await?;
+    Ok(ws)
+}
+
+async fn recv_json(ws: &mut HandsetWs) -> serde_json::Value {
+    let msg = ws.next().await.expect("ws frame").expect("valid ws msg");
+    let Message::Text(txt) = msg else {
+        panic!("expected JSON text frame, got {msg:?}");
+    };
+    serde_json::from_str(&txt).expect("valid json")
+}
+
+async fn connect_handset(addr: SocketAddr) -> (HandsetWs, serde_json::Value) {
+    let mut ws = connect_raw(addr, Some("top-secret"))
+        .await
+        .expect("authenticated handset connect");
+    let hello = recv_json(&mut ws).await;
+    (ws, hello)
+}
+
+async fn stream_dictation_session(ws: &mut HandsetWs, session_id: u64, pcm: &[u8]) {
+    ws.send(Message::Text(
+        format!(r#"{{"type":"start","session_id":{session_id},"sample_rate":16000,"battery_pct":84}}"#).into(),
+    ))
+    .await
+    .unwrap();
+    for chunk in pcm.chunks(1280) {
+        ws.send(Message::Binary(chunk.to_vec().into()))
+            .await
+            .unwrap();
+    }
+    ws.send(Message::Text(
+        format!(r#"{{"type":"stop","session_id":{session_id}}}"#).into(),
+    ))
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn rejects_missing_or_wrong_bearer_token_with_401_and_greets_valid_handset() {
+    let (fake, _) = FakeTranscriber::new("fake-pianissimo", "Hej världen.");
+    let bridge = Bridge::bind(test_config(), Arc::new(fake))
+        .await
+        .expect("bind bridge");
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+
+    match connect_raw(addr, None).await.expect_err("missing token") {
+        WsError::Http(resp) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
+        other => panic!("expected HTTP 401, got {other:?}"),
+    }
+
+    match connect_raw(addr, Some("wrong-token"))
+        .await
+        .expect_err("wrong token")
+    {
+        WsError::Http(resp) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
+        other => panic!("expected HTTP 401, got {other:?}"),
+    }
+
+    let (_ws, hello) = connect_handset(addr).await;
+    assert_eq!(hello["type"], "hello");
+    assert_eq!(hello["v"], 1);
+    assert_eq!(hello["model"], "fake-pianissimo");
+    assert_eq!(hello["ready"], true);
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn transcribes_valid_dictation_session_and_returns_result_with_latency() {
+    let (fake, seen) = FakeTranscriber::new("fake-pianissimo", "Hej världen.");
+    let bridge = Bridge::bind(test_config(), Arc::new(fake))
+        .await
+        .expect("bind bridge");
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+
+    let (mut ws, _hello) = connect_handset(addr).await;
+    let pcm = synth_sine_pcm_i16(8_000, 8_000);
+    stream_dictation_session(&mut ws, 7, &pcm).await;
+
+    let reply = recv_json(&mut ws).await;
+    assert_eq!(reply["type"], "result");
+    assert_eq!(reply["session_id"], 7);
+    assert_eq!(reply["text"], "Hej världen.");
+    assert!(reply["latency_ms"].is_u64());
+    assert_eq!(*seen.lock().unwrap(), vec![8_000]);
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn new_authenticated_handset_replaces_existing_connection_but_unauthorized_does_not() {
+    let (fake, _) = FakeTranscriber::new("fake-pianissimo", "Andra enheten.");
+    let bridge = Bridge::bind(test_config(), Arc::new(fake))
+        .await
+        .expect("bind bridge");
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+
+    let (mut ws1, _) = connect_handset(addr).await;
+    assert!(connect_raw(addr, Some("bad-token")).await.is_err());
+
+    let (mut ws2, _) = connect_handset(addr).await;
+
+    let closed = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            match ws1.next().await {
+                None | Some(Ok(Message::Close(_))) | Some(Err(_)) => break true,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await
+    .expect("old handset connection must be closed promptly");
+    assert!(closed);
+
+    stream_dictation_session(&mut ws2, 1, &synth_sine_pcm_i16(6_000, 8_000)).await;
+    let reply = recv_json(&mut ws2).await;
+    assert_eq!(reply["type"], "result");
+    assert_eq!(reply["text"], "Andra enheten.");
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn filters_too_short_silent_blank_cancelled_and_preserves_session_on_stale_stop() {
+    let (fake, seen) = FakeTranscriber::with_responses(
+        "fake-pianissimo",
+        vec!["   \n  ", "Fungerar!"],
+        "",
+        Duration::ZERO,
+    );
+    let bridge = Bridge::bind(test_config(), Arc::new(fake))
+        .await
+        .expect("bind bridge");
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+
+    let (mut ws, _) = connect_handset(addr).await;
+
+    // 1. Too short (100 ms < 250 ms)
+    stream_dictation_session(&mut ws, 10, &synth_sine_pcm_i16(1_600, 8_000)).await;
+    let v10 = recv_json(&mut ws).await;
+    assert_eq!(v10["type"], "empty");
+    assert_eq!(v10["session_id"], 10);
+    assert_eq!(v10["reason"], "too_short");
+
+    // 2. Silence (500 ms zeros)
+    stream_dictation_session(&mut ws, 11, &vec![0u8; 8_000 * 2]).await;
+    let v11 = recv_json(&mut ws).await;
+    assert_eq!(v11["type"], "empty");
+    assert_eq!(v11["session_id"], 11);
+    assert_eq!(v11["reason"], "silence");
+
+    // 3. Cancelled session -> must NOT call transcriber
+    ws.send(Message::Text(
+        r#"{"type":"start","session_id":12,"sample_rate":16000}"#.into(),
+    ))
+    .await
+    .unwrap();
+    ws.send(Message::Binary(synth_sine_pcm_i16(8_000, 8_000).into()))
+        .await
+        .unwrap();
+    ws.send(Message::Text(r#"{"type":"cancel","session_id":12}"#.into()))
+        .await
+        .unwrap();
+
+    // 4. Blank transcript from model
+    stream_dictation_session(&mut ws, 13, &synth_sine_pcm_i16(8_000, 8_000)).await;
+    let v13 = recv_json(&mut ws).await;
+    assert_eq!(v13["type"], "empty");
+    assert_eq!(v13["session_id"], 13);
+    assert_eq!(v13["reason"], "blank");
+
+    // 5. Stale/mismatched stop during session 14 must return session_mismatch WITHOUT dropping session 14
+    ws.send(Message::Text(
+        r#"{"type":"start","session_id":14,"sample_rate":16000}"#.into(),
+    ))
+    .await
+    .unwrap();
+    ws.send(Message::Binary(synth_sine_pcm_i16(8_000, 8_000).into()))
+        .await
+        .unwrap();
+    ws.send(Message::Text(r#"{"type":"stop","session_id":999}"#.into()))
+        .await
+        .unwrap();
+    let mismatch = recv_json(&mut ws).await;
+    assert_eq!(mismatch["type"], "error");
+    assert_eq!(mismatch["code"], "session_mismatch");
+
+    ws.send(Message::Text(r#"{"type":"stop","session_id":14}"#.into()))
+        .await
+        .unwrap();
+    let v14 = recv_json(&mut ws).await;
+    assert_eq!(v14["type"], "result");
+    assert_eq!(v14["session_id"], 14);
+    assert_eq!(v14["text"], "Fungerar!");
+
+    assert_eq!(*seen.lock().unwrap(), vec![8_000, 8_000]);
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn enforces_max_duration_cap_serializes_sessions_and_replies_to_idle_ping() {
+    let mut cfg = test_config();
+    cfg.max_duration_s = 1;
+    let (fake, seen) = FakeTranscriber::with_responses(
+        "fake-pianissimo",
+        vec!["Första.", "Andra."],
+        "",
+        Duration::from_millis(40),
+    );
+    let bridge = Bridge::bind(cfg, Arc::new(fake))
+        .await
+        .expect("bind bridge");
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+
+    let (mut ws, _) = connect_handset(addr).await;
+
+    ws.send(Message::Ping(b"hb".to_vec().into())).await.unwrap();
+    let pong = tokio::time::timeout(Duration::from_millis(500), ws.next())
+        .await
+        .expect("pong must arrive promptly while idle")
+        .unwrap()
+        .unwrap();
+    assert_eq!(pong, Message::Pong(b"hb".to_vec().into()));
+
+    stream_dictation_session(&mut ws, 20, &synth_sine_pcm_i16(24_000, 8_000)).await;
+    stream_dictation_session(&mut ws, 21, &synth_sine_pcm_i16(6_000, 8_000)).await;
+
+    let v20 = recv_json(&mut ws).await;
+    let v21 = recv_json(&mut ws).await;
+    assert_eq!(v20["session_id"], 20);
+    assert_eq!(v20["text"], "Första.");
+    assert_eq!(v21["session_id"], 21);
+    assert_eq!(v21["text"], "Andra.");
+    assert_eq!(*seen.lock().unwrap(), vec![16_000, 6_000]);
+
+    handle.shutdown().await;
+}

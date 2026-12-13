@@ -1,7 +1,7 @@
 # macOS
 .DS_Store
 
-# Rust / Mac-brygga
+# Rust / Bridge
 bridge/target/
 bridge/config.local.toml
 

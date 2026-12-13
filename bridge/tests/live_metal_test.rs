@@ -1,8 +1,8 @@
 use futures_util::{SinkExt, StreamExt};
 use ptt_bridge::config::Config;
 use ptt_bridge::mdns::MdnsAdvertiser;
-use ptt_bridge::server::BridgeServer;
 use ptt_bridge::transcriber::PianissimoTranscriber;
+use ptt_bridge::ws::Bridge;
 use std::process::Command;
 use std::sync::Arc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -59,12 +59,12 @@ auth_token = "live-test-token"
 
     let transcriber =
         Arc::new(PianissimoTranscriber::load_and_warmup(&cfg).expect("load Pianissimo on Metal"));
-    let server = BridgeServer::bind(cfg, transcriber)
+    let bridge = Bridge::bind(cfg, transcriber)
         .await
-        .expect("bind live server");
-    let addr = server.local_addr();
+        .expect("bind live bridge");
+    let addr = bridge.local_addr();
     let mdns = MdnsAdvertiser::start(addr.port()).expect("start mDNS advertiser");
-    let handle = server.spawn();
+    let handle = bridge.spawn();
 
     // Verify macOS dns-sd discovers _m5ptt._tcp
     let mut dns_sd = Command::new("dns-sd")

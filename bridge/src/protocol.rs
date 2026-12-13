@@ -28,6 +28,16 @@ pub enum EmptyReason {
     Blank,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    WorkerPanic,
+    TranscribeFailed,
+    UnsupportedSampleRate,
+    SessionMismatch,
+    InvalidMessage,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BridgeMessage {
@@ -48,7 +58,7 @@ pub enum BridgeMessage {
     Error {
         #[serde(skip_serializing_if = "Option::is_none")]
         session_id: Option<u64>,
-        code: String,
+        code: ErrorCode,
         message: String,
     },
 }

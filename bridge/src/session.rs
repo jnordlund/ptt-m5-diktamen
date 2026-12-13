@@ -1,0 +1,85 @@
+use crate::config::Config;
+use crate::protocol::{BridgeMessage, EmptyReason, ErrorCode, EXPECTED_SAMPLE_RATE};
+use crate::transcriber::{compute_rms, pcm_i16_le_to_f32, Transcriber};
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::mpsc;
+
+pub struct DictationJob {
+    pub session_id: u64,
+    pub pcm_bytes: Vec<u8>,
+    pub reply_tx: mpsc::UnboundedSender<BridgeMessage>,
+}
+
+pub async fn run_dictation_worker(
+    mut rx: mpsc::UnboundedReceiver<DictationJob>,
+    config: Arc<Config>,
+    transcriber: Arc<dyn Transcriber>,
+) {
+    while let Some(job) = rx.recv().await {
+        let cfg = Arc::clone(&config);
+        let tr = Arc::clone(&transcriber);
+        let session_id = job.session_id;
+        let pcm_bytes = job.pcm_bytes;
+
+        let response = tokio::task::spawn_blocking(move || {
+            process_dictation_session(session_id, &pcm_bytes, &cfg, tr.as_ref())
+        })
+        .await
+        .unwrap_or_else(|err| BridgeMessage::Error {
+            session_id: Some(session_id),
+            code: ErrorCode::WorkerPanic,
+            message: err.to_string(),
+        });
+
+        let _ = job.reply_tx.send(response);
+    }
+}
+
+fn process_dictation_session(
+    session_id: u64,
+    pcm_bytes: &[u8],
+    config: &Config,
+    transcriber: &dyn Transcriber,
+) -> BridgeMessage {
+    let pcm_f32 = pcm_i16_le_to_f32(pcm_bytes);
+    let min_samples = (EXPECTED_SAMPLE_RATE as u64 * config.min_duration_ms / 1_000) as usize;
+    if pcm_f32.len() < min_samples {
+        return BridgeMessage::Empty {
+            session_id,
+            reason: EmptyReason::TooShort,
+        };
+    }
+
+    let rms = compute_rms(&pcm_f32);
+    if rms < config.min_rms {
+        return BridgeMessage::Empty {
+            session_id,
+            reason: EmptyReason::Silence,
+        };
+    }
+
+    let started = Instant::now();
+    match transcriber.transcribe(&pcm_f32) {
+        Ok(raw_text) => {
+            let text = raw_text.trim().to_string();
+            if text.is_empty() {
+                BridgeMessage::Empty {
+                    session_id,
+                    reason: EmptyReason::Blank,
+                }
+            } else {
+                BridgeMessage::Result {
+                    session_id,
+                    text,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                }
+            }
+        }
+        Err(err) => BridgeMessage::Error {
+            session_id: Some(session_id),
+            code: ErrorCode::TranscribeFailed,
+            message: err.to_string(),
+        },
+    }
+}

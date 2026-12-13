@@ -1,8 +1,8 @@
 use clap::Parser;
 use ptt_bridge::config::Config;
 use ptt_bridge::mdns::MdnsAdvertiser;
-use ptt_bridge::server::BridgeServer;
 use ptt_bridge::transcriber::PianissimoTranscriber;
+use ptt_bridge::ws::Bridge;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{error, info};
@@ -37,12 +37,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_file(&cfg_path)?;
 
     let transcriber = Arc::new(PianissimoTranscriber::load_and_warmup(&config)?);
-    let server = BridgeServer::bind(config.clone(), transcriber).await?;
-    let local_addr = server.local_addr();
+    let bridge = Bridge::bind(config.clone(), transcriber).await?;
+    let local_addr = bridge.local_addr();
     info!("Bridge WebSocket listening on ws://{local_addr}/ws");
 
     let mdns = MdnsAdvertiser::start(local_addr.port())?;
-    let handle = server.spawn();
+    let handle = bridge.spawn();
 
     wait_for_shutdown().await;
     info!("Shutting down Bridge...");
