@@ -1,0 +1,21 @@
+# macOS
+.DS_Store
+
+# Python / Mac-brygga
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+bridge/config.local.toml
+
+# PlatformIO / Firmware
+firmware/.pio/
+firmware/.vscode/
+firmware/include/secrets.h
+
+# Local models / audio captures
+*.gguf
+*.bin
+*.wav
