@@ -1,0 +1,55 @@
+#pragma once
+
+#include <WebSocketsClient.h>
+#include <WiFiMulti.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+
+#include <cstdint>
+#include <string>
+
+#include "pcm_ring_buffer.h"
+#include "session_controller.h"
+
+namespace ptt {
+
+// Runs exclusively on Core 0: owns Wi-Fi, mDNS lookup, and WebSocketsClient.
+class BridgeLink {
+public:
+    BridgeLink(SessionController& controller,
+               PcmRingBuffer& ring,
+               SemaphoreHandle_t state_mutex);
+
+    bool start();
+
+private:
+    static void task_entry(void* param);
+    void run_loop();
+
+    bool ensure_wifi_connected();
+    bool discover_bridge(std::string& host_out, uint16_t& port_out);
+    void connect_websocket(const std::string& host, uint16_t port);
+    void handle_ws_event(WStype_t type, uint8_t* payload, size_t length);
+    void flush_outbound();
+
+    SessionController& controller_;
+    PcmRingBuffer& ring_;
+    SemaphoreHandle_t state_mutex_;
+
+    WiFiMulti wifi_multi_;
+    WebSocketsClient ws_;
+    TaskHandle_t task_handle_ = nullptr;
+
+    bool mdns_started_ = false;
+    bool ws_configured_ = false;
+    bool needs_rediscovery_ = true;
+    uint32_t next_discovery_ms_ = 0;
+    uint8_t disconnect_count_ = 0;
+
+    std::string auth_header_;
+    std::string bridge_host_;
+    uint16_t bridge_port_ = 0;
+};
+
+} // namespace ptt

@@ -1,0 +1,247 @@
+#include "session_controller.h"
+
+namespace ptt {
+
+namespace {
+
+bool elapsed_since(uint32_t now_ms, uint32_t start_ms, uint32_t duration_ms) {
+    return static_cast<uint32_t>(now_ms - start_ms) >= duration_ms;
+}
+
+const char* empty_reason_label(EmptyReason reason) {
+    switch (reason) {
+        case EmptyReason::Silence:
+            return "Tystnad";
+        case EmptyReason::TooShort:
+            return "För kort";
+        case EmptyReason::Blank:
+        case EmptyReason::Unknown:
+            return "Inget tal";
+    }
+    return "Inget tal";
+}
+
+} // namespace
+
+SessionController::SessionController(SessionConfig cfg) : cfg_(cfg) {}
+
+void SessionController::on_button_a_down(uint32_t now_ms,
+                                         std::optional<uint8_t> battery_pct,
+                                         PcmRingBuffer& ring) {
+    if (ignore_button_until_release_ || state_ == State::Capturing || state_ == State::Draining) {
+        return;
+    }
+
+    ring.discard();
+    ++session_id_;
+    session_battery_pct_ = battery_pct;
+    start_sent_ = false;
+    stop_sent_ = false;
+    started_at_ms_ = now_ms;
+    stopped_at_ms_ = 0;
+    captured_bytes_ = 0;
+    display_text_.clear();
+    last_latency_ms_ = 0;
+    state_ = State::Capturing;
+}
+
+void SessionController::on_button_a_up(uint32_t now_ms) {
+    ignore_button_until_release_ = false;
+    if (state_ == State::Capturing) {
+        begin_draining(now_ms, false);
+    }
+}
+
+void SessionController::on_audio_captured(size_t bytes_written, uint32_t now_ms) {
+    if (state_ != State::Capturing) {
+        return;
+    }
+    captured_bytes_ += bytes_written;
+    if (captured_bytes_ >= cfg_.max_session_bytes ||
+        elapsed_since(now_ms, started_at_ms_, cfg_.max_session_ms)) {
+        begin_draining(now_ms, true);
+    }
+}
+
+void SessionController::on_bridge_event(const BridgeEvent& event, uint32_t now_ms) {
+    switch (event.type) {
+        case BridgeEventType::Hello:
+            bridge_ready_ = event.ready && (event.protocol_version == 1);
+            return;
+
+        case BridgeEventType::Result:
+            if (state_ == State::AwaitingResult &&
+                event.session_id.has_value() &&
+                *event.session_id == session_id_) {
+                display_text_ = event.text;
+                last_latency_ms_ = event.latency_ms;
+                banner_until_ms_ = now_ms + cfg_.result_display_ms;
+                state_ = State::ShowingResult;
+            }
+            return;
+
+        case BridgeEventType::Empty:
+            if (state_ == State::AwaitingResult &&
+                event.session_id.has_value() &&
+                *event.session_id == session_id_) {
+                display_text_ = empty_reason_label(event.empty_reason);
+                last_latency_ms_ = 0;
+                banner_until_ms_ = now_ms + cfg_.notice_display_ms;
+                state_ = State::ShowingEmpty;
+            }
+            return;
+
+        case BridgeEventType::Error:
+            if (!event.session_id.has_value() || *event.session_id == session_id_) {
+                const std::string label =
+                    !event.error_message.empty() ? event.error_message : event.error_code;
+                enter_error(label.empty() ? "Bridge-fel" : label, now_ms);
+            }
+            return;
+    }
+}
+
+void SessionController::on_bridge_disconnected(uint32_t now_ms, PcmRingBuffer& ring) {
+    bridge_ready_ = false;
+    if (state_ == State::AwaitingResult) {
+        ring.discard();
+        enter_error("Ingen kontakt", now_ms);
+        return;
+    }
+    if ((state_ == State::Capturing || state_ == State::Draining) && start_sent_) {
+        const bool was_capturing = (state_ == State::Capturing);
+        ring.discard();
+        enter_error("Ingen kontakt", now_ms);
+        if (was_capturing) {
+            ignore_button_until_release_ = true;
+        }
+    }
+}
+
+void SessionController::tick(uint32_t now_ms, PcmRingBuffer& ring) {
+    if (state_ == State::Capturing &&
+        elapsed_since(now_ms, started_at_ms_, cfg_.max_session_ms)) {
+        begin_draining(now_ms, true);
+        return;
+    }
+
+    if ((state_ == State::Draining || state_ == State::AwaitingResult) &&
+        elapsed_since(now_ms, stopped_at_ms_, cfg_.post_stop_timeout_ms)) {
+        ring.discard();
+        enter_error("Ingen kontakt", now_ms);
+        return;
+    }
+
+    if ((state_ == State::ShowingResult ||
+         state_ == State::ShowingEmpty ||
+         state_ == State::ShowingError) &&
+        static_cast<int32_t>(now_ms - banner_until_ms_) >= 0) {
+        state_ = State::Idle;
+        display_text_.clear();
+    }
+}
+
+OutboundAction SessionController::next_outbound(uint32_t now_ms, PcmRingBuffer& ring) {
+    tick(now_ms, ring);
+
+    if (!bridge_ready_) {
+        return {};
+    }
+
+    if (state_ != State::Capturing && state_ != State::Draining) {
+        return {};
+    }
+
+    if (!start_sent_) {
+        start_sent_ = true;
+        OutboundAction action{};
+        action.kind = OutboundKind::Text;
+        action.text = encode_start(session_id_, cfg_.sample_rate_hz, session_battery_pct_);
+        return action;
+    }
+
+    if (ring.available() >= cfg_.ws_frame_bytes) {
+        OutboundAction action{};
+        action.kind = OutboundKind::Binary;
+        action.binary.resize(cfg_.ws_frame_bytes);
+        const size_t n = ring.read_exact(action.binary.data(), cfg_.ws_frame_bytes);
+        if (n == cfg_.ws_frame_bytes) {
+            return action;
+        }
+    }
+
+    if (state_ == State::Draining) {
+        if (ring.available() > 0) {
+            OutboundAction action{};
+            action.kind = OutboundKind::Binary;
+            action.binary.resize(cfg_.ws_frame_bytes);
+            const size_t n = ring.read_up_to(action.binary.data(), cfg_.ws_frame_bytes);
+            action.binary.resize(n);
+            if (n > 0) {
+                return action;
+            }
+        }
+        if (!stop_sent_) {
+            stop_sent_ = true;
+            state_ = State::AwaitingResult;
+            OutboundAction action{};
+            action.kind = OutboundKind::Text;
+            action.text = encode_stop(session_id_);
+            return action;
+        }
+    }
+
+    return {};
+}
+
+UiSnapshot SessionController::ui_snapshot(uint32_t now_ms) const {
+    UiSnapshot snap{};
+    snap.bridge_ready = bridge_ready_;
+    switch (state_) {
+        case State::Idle:
+            snap.phase = bridge_ready_ ? UiPhase::Ready : UiPhase::Connecting;
+            break;
+        case State::Capturing:
+            snap.phase = UiPhase::OnAir;
+            snap.buffering = !bridge_ready_;
+            snap.elapsed_ms = static_cast<uint32_t>(now_ms - started_at_ms_);
+            break;
+        case State::Draining:
+        case State::AwaitingResult:
+            snap.phase = UiPhase::Transcribing;
+            snap.buffering = !bridge_ready_;
+            snap.elapsed_ms = static_cast<uint32_t>(stopped_at_ms_ - started_at_ms_);
+            break;
+        case State::ShowingResult:
+            snap.phase = UiPhase::Result;
+            snap.text = display_text_;
+            snap.latency_ms = last_latency_ms_;
+            break;
+        case State::ShowingEmpty:
+            snap.phase = UiPhase::Empty;
+            snap.text = display_text_;
+            break;
+        case State::ShowingError:
+            snap.phase = UiPhase::Error;
+            snap.text = display_text_;
+            break;
+    }
+    return snap;
+}
+
+void SessionController::begin_draining(uint32_t now_ms, bool reached_cap) {
+    state_ = State::Draining;
+    stopped_at_ms_ = now_ms;
+    if (reached_cap) {
+        ignore_button_until_release_ = true;
+    }
+}
+
+void SessionController::enter_error(const std::string& message, uint32_t now_ms) {
+    display_text_ = message;
+    last_latency_ms_ = 0;
+    banner_until_ms_ = now_ms + cfg_.notice_display_ms;
+    state_ = State::ShowingError;
+}
+
+} // namespace ptt

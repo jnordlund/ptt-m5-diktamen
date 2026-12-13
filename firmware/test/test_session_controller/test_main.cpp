@@ -1,0 +1,274 @@
+#include <unity.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "pcm_ring_buffer.h"
+#include "protocol.h"
+#include "session_controller.h"
+
+namespace {
+
+void test_online_dictation_session_streams_start_pcm_stop_and_shows_result() {
+    std::vector<uint8_t> storage(16384, 0);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    ptt::SessionController ctrl;
+
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Connecting, ctrl.ui_snapshot(0).phase);
+
+    ptt::BridgeEvent hello{};
+    hello.type = ptt::BridgeEventType::Hello;
+    hello.protocol_version = 1;
+    hello.model = "pianissimo-sv-Q8_0";
+    hello.ready = true;
+    ctrl.on_bridge_event(hello, 100);
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Ready, ctrl.ui_snapshot(100).phase);
+
+    // Hold BtnA
+    ctrl.on_button_a_down(1000, 84, ring);
+    TEST_ASSERT_TRUE(ctrl.is_capturing());
+    TEST_ASSERT_EQUAL(ptt::UiPhase::OnAir, ctrl.ui_snapshot(1000).phase);
+
+    // Core 0 sends start first
+    auto action = ctrl.next_outbound(1000, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, action.kind);
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"type\":\"start\",\"session_id\":1,\"sample_rate\":16000,\"battery_pct\":84}",
+        action.text.c_str());
+
+    // Core 1 writes three 20 ms chunks (3 * 640 = 1920 B -> one 1280 B frame + 640 B tail)
+    std::vector<uint8_t> chunk(640, 0x2A);
+    for (int i = 0; i < 3; ++i) {
+        const size_t written = ring.write(chunk.data(), chunk.size());
+        ctrl.on_audio_captured(written, 1020 + static_cast<uint32_t>(i * 20));
+    }
+
+    action = ctrl.next_outbound(1060, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Binary, action.kind);
+    TEST_ASSERT_EQUAL_UINT32(1280, action.binary.size());
+
+    // Remaining 640 B stays buffered until either another 640 B arrives or BtnA is released
+    action = ctrl.next_outbound(1060, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, action.kind);
+
+    // Release BtnA
+    ctrl.on_button_a_up(1080);
+    TEST_ASSERT_FALSE(ctrl.is_capturing());
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Transcribing, ctrl.ui_snapshot(1080).phase);
+
+    // Core 0 flushes final 640 B tail, then sends stop
+    action = ctrl.next_outbound(1080, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Binary, action.kind);
+    TEST_ASSERT_EQUAL_UINT32(640, action.binary.size());
+
+    action = ctrl.next_outbound(1080, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, action.kind);
+    TEST_ASSERT_EQUAL_STRING("{\"type\":\"stop\",\"session_id\":1}", action.text.c_str());
+
+    // Bridge returns Swedish transcript
+    ptt::BridgeEvent result{};
+    result.type = ptt::BridgeEventType::Result;
+    result.session_id = 1;
+    result.text = "Hej från Handset!";
+    result.latency_ms = 57;
+    ctrl.on_bridge_event(result, 1200);
+
+    const auto snap = ctrl.ui_snapshot(1200);
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Result, snap.phase);
+    TEST_ASSERT_EQUAL_STRING("Hej från Handset!", snap.text.c_str());
+    TEST_ASSERT_EQUAL_UINT64(57, snap.latency_ms);
+
+    // After 4 s result timeout, UI returns to Ready
+    ctrl.tick(5200, ring);
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Ready, ctrl.ui_snapshot(5200).phase);
+}
+
+void test_offline_buffering_flushes_in_burst_when_hello_arrives_without_clipping() {
+    std::vector<uint8_t> storage(16384, 0);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    ptt::SessionController ctrl;
+
+    // Press BtnA before Bridge is connected
+    ctrl.on_button_a_down(500, 90, ring);
+    TEST_ASSERT_TRUE(ctrl.is_capturing());
+    const auto offline_snap = ctrl.ui_snapshot(500);
+    TEST_ASSERT_EQUAL(ptt::UiPhase::OnAir, offline_snap.phase);
+    TEST_ASSERT_TRUE(offline_snap.buffering);
+
+    // Capture 5 * 640 B = 3200 B with recognizable first-syllable marker bytes
+    for (int i = 0; i < 5; ++i) {
+        std::vector<uint8_t> chunk(640, static_cast<uint8_t>(0x10 + i));
+        const size_t written = ring.write(chunk.data(), chunk.size());
+        ctrl.on_audio_captured(written, 520 + static_cast<uint32_t>(i * 20));
+    }
+
+    // Nothing sent while offline; all 3200 B stay buffered
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(600, ring).kind);
+    TEST_ASSERT_EQUAL_UINT32(3200, ring.available());
+
+    // Bridge connects and sends hello -> start + two 1280 B frames burst out in order
+    ptt::BridgeEvent hello{};
+    hello.type = ptt::BridgeEventType::Hello;
+    hello.protocol_version = 1;
+    hello.model = "pianissimo-sv-Q8_0";
+    hello.ready = true;
+    ctrl.on_bridge_event(hello, 700);
+    TEST_ASSERT_FALSE(ctrl.ui_snapshot(700).buffering);
+
+    const auto start_action = ctrl.next_outbound(700, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, start_action.kind);
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"type\":\"start\",\"session_id\":1,\"sample_rate\":16000,\"battery_pct\":90}",
+        start_action.text.c_str());
+
+    const auto frame1 = ctrl.next_outbound(700, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Binary, frame1.kind);
+    TEST_ASSERT_EQUAL_UINT32(1280, frame1.binary.size());
+    TEST_ASSERT_EQUAL_UINT8(0x10, frame1.binary[0]);   // First syllable preserved!
+    TEST_ASSERT_EQUAL_UINT8(0x11, frame1.binary[640]);
+
+    const auto frame2 = ctrl.next_outbound(700, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Binary, frame2.kind);
+    TEST_ASSERT_EQUAL_UINT32(1280, frame2.binary.size());
+    TEST_ASSERT_EQUAL_UINT8(0x12, frame2.binary[0]);
+    TEST_ASSERT_EQUAL_UINT8(0x13, frame2.binary[640]);
+
+    // Release BtnA -> remaining 640 B tail + stop
+    ctrl.on_button_a_up(750);
+    const auto tail = ctrl.next_outbound(750, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Binary, tail.kind);
+    TEST_ASSERT_EQUAL_UINT32(640, tail.binary.size());
+    TEST_ASSERT_EQUAL_UINT8(0x14, tail.binary[0]);
+
+    const auto stop_action = ctrl.next_outbound(750, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, stop_action.kind);
+    TEST_ASSERT_EQUAL_STRING("{\"type\":\"stop\",\"session_id\":1}", stop_action.text.c_str());
+}
+
+void test_reaching_60s_cap_auto_stops_and_waits_for_button_release() {
+    std::vector<uint8_t> storage(16384, 0);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    ptt::SessionController ctrl;
+
+    ptt::BridgeEvent hello{};
+    hello.type = ptt::BridgeEventType::Hello;
+    hello.protocol_version = 1;
+    hello.ready = true;
+    ctrl.on_bridge_event(hello, 0);
+
+    ctrl.on_button_a_down(1000, 75, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, ctrl.next_outbound(1000, ring).kind);
+
+    // Just before 60 s -> still capturing
+    ctrl.tick(60999, ring);
+    TEST_ASSERT_TRUE(ctrl.is_capturing());
+
+    // At 60 s -> auto-stops and emits stop
+    ctrl.tick(61000, ring);
+    TEST_ASSERT_FALSE(ctrl.is_capturing());
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Transcribing, ctrl.ui_snapshot(61000).phase);
+
+    const auto stop_action = ctrl.next_outbound(61000, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, stop_action.kind);
+    TEST_ASSERT_EQUAL_STRING("{\"type\":\"stop\",\"session_id\":1}", stop_action.text.c_str());
+
+    // Even if result arrives while user is still holding BtnA, new session won't start until release
+    ptt::BridgeEvent result{};
+    result.type = ptt::BridgeEventType::Result;
+    result.session_id = 1;
+    result.text = "Lång diktering.";
+    ctrl.on_bridge_event(result, 61100);
+
+    ctrl.on_button_a_down(61200, 75, ring);
+    TEST_ASSERT_FALSE(ctrl.is_capturing());
+    TEST_ASSERT_EQUAL_UINT64(1, ctrl.active_session_id());
+
+    // Release and press again -> starts session 2
+    ctrl.on_button_a_up(61300);
+    ctrl.on_button_a_down(61400, 75, ring);
+    TEST_ASSERT_TRUE(ctrl.is_capturing());
+    TEST_ASSERT_EQUAL_UINT64(2, ctrl.active_session_id());
+}
+
+void test_disconnect_over_10s_after_stop_discards_buffered_session() {
+    std::vector<uint8_t> storage(16384, 0);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    ptt::SessionController ctrl;
+
+    // Dictate while offline and release at t=2000
+    ctrl.on_button_a_down(1000, 80, ring);
+    std::vector<uint8_t> chunk(1280, 0x55);
+    const size_t written = ring.write(chunk.data(), chunk.size());
+    ctrl.on_audio_captured(written, 1500);
+    ctrl.on_button_a_up(2000);
+
+    // At t=11999 (9.999 s after stop) -> still waiting
+    ctrl.tick(11999, ring);
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Transcribing, ctrl.ui_snapshot(11999).phase);
+    TEST_ASSERT_EQUAL_UINT32(1280, ring.available());
+
+    // At t=12000 (10 s after stop) -> session discarded, buffer cleared, error displayed
+    ctrl.tick(12000, ring);
+    TEST_ASSERT_EQUAL_UINT32(0, ring.available());
+    const auto err_snap = ctrl.ui_snapshot(12000);
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Error, err_snap.phase);
+    TEST_ASSERT_EQUAL_STRING("Ingen kontakt", err_snap.text.c_str());
+
+    // Later reconnect must NOT flush stale audio
+    ptt::BridgeEvent hello{};
+    hello.type = ptt::BridgeEventType::Hello;
+    hello.protocol_version = 1;
+    hello.ready = true;
+    ctrl.on_bridge_event(hello, 15000);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(15000, ring).kind);
+}
+
+void test_bridge_empty_and_mid_session_disconnect_surface_clean_states() {
+    std::vector<uint8_t> storage(16384, 0);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    ptt::SessionController ctrl;
+
+    ptt::BridgeEvent hello{};
+    hello.type = ptt::BridgeEventType::Hello;
+    hello.protocol_version = 1;
+    hello.ready = true;
+    ctrl.on_bridge_event(hello, 0);
+
+    // Session 1 returns empty(silence)
+    ctrl.on_button_a_down(100, 80, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, ctrl.next_outbound(100, ring).kind);
+    ctrl.on_button_a_up(200);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, ctrl.next_outbound(200, ring).kind);
+
+    ptt::BridgeEvent empty{};
+    empty.type = ptt::BridgeEventType::Empty;
+    empty.session_id = 1;
+    empty.empty_reason = ptt::EmptyReason::Silence;
+    ctrl.on_bridge_event(empty, 250);
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Empty, ctrl.ui_snapshot(250).phase);
+    TEST_ASSERT_EQUAL_STRING("Tystnad", ctrl.ui_snapshot(250).text.c_str());
+
+    // Session 2 disconnects mid-stream after start was sent -> aborts cleanly
+    ctrl.on_button_a_down(500, 80, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, ctrl.next_outbound(500, ring).kind);
+    std::vector<uint8_t> chunk(1280, 0x33);
+    ring.write(chunk.data(), chunk.size());
+    ctrl.on_bridge_disconnected(600, ring);
+    TEST_ASSERT_FALSE(ctrl.is_capturing());
+    TEST_ASSERT_EQUAL_UINT32(0, ring.available());
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Error, ctrl.ui_snapshot(600).phase);
+    TEST_ASSERT_EQUAL_STRING("Ingen kontakt", ctrl.ui_snapshot(600).text.c_str());
+}
+
+} // namespace
+
+int main() {
+    UNITY_BEGIN();
+    RUN_TEST(test_online_dictation_session_streams_start_pcm_stop_and_shows_result);
+    RUN_TEST(test_offline_buffering_flushes_in_burst_when_hello_arrives_without_clipping);
+    RUN_TEST(test_reaching_60s_cap_auto_stops_and_waits_for_button_release);
+    RUN_TEST(test_disconnect_over_10s_after_stop_discards_buffered_session);
+    RUN_TEST(test_bridge_empty_and_mid_session_disconnect_surface_clean_states);
+    return UNITY_END();
+}
