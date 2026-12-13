@@ -41,6 +41,9 @@ private:
     void flush_outbound();
     void update_wifi_power_mode(bool wifi_connected);
     void apply_nudge(uint32_t now_ms);
+    bool handle_radio_sleep();
+    void enter_radio_sleep();
+    void exit_radio_sleep();
 
     SessionController& controller_;
     PcmRingBuffer& ring_;
@@ -62,6 +65,15 @@ private:
     ReconnectBackoff discovery_backoff_;
     ReconnectBackoff wifi_backoff_;
     uint32_t next_wifi_attempt_ms_ = 0;
+    RadioSleepPolicy radio_sleep_policy_;
+    bool radio_asleep_ = false;
+    bool reconnect_ws_after_wake_ = false;
+    // Last joined AP, so waking from radio sleep can rejoin directly instead of scanning.
+    std::string last_ssid_;
+    std::string last_psk_;
+    int32_t last_channel_ = 0;
+    uint8_t last_bssid_[6] = {};
+    bool has_last_ap_ = false;
     std::atomic<bool> nudge_{false};
 
     std::string auth_header_;

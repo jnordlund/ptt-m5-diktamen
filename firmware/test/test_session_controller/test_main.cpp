@@ -283,6 +283,36 @@ void test_failed_start_send_preserves_buffered_audio_for_reconnect() {
     TEST_ASSERT_EQUAL_UINT8(0x42, pcm.binary[0]);
 }
 
+void test_quiescent_only_when_idle_without_queued_work_even_if_bridge_absent() {
+    std::vector<uint8_t> storage(16384, 0);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    ptt::SessionController ctrl;
+
+    // No Bridge yet, nothing happening -> radio may sleep
+    TEST_ASSERT_TRUE(ctrl.is_quiescent());
+    TEST_ASSERT_FALSE(ctrl.is_idle_for_power_save());
+
+    // Capturing offline is never quiescent
+    ctrl.on_button_a_down(100, 80, ring);
+    TEST_ASSERT_FALSE(ctrl.is_quiescent());
+    ctrl.on_button_a_up(200);
+    TEST_ASSERT_FALSE(ctrl.is_quiescent()); // draining, waiting for Bridge
+
+    // Bridge returns, buffered session is sent and answered
+    ctrl.on_bridge_event(make_hello_event(), 300);
+    while (ctrl.next_outbound(300, ring).kind != ptt::OutboundKind::None) {
+    }
+    ptt::BridgeEvent empty{};
+    empty.type = ptt::BridgeEventType::Empty;
+    empty.session_id = 1;
+    empty.empty_reason = ptt::EmptyReason::Silence;
+    ctrl.on_bridge_event(empty, 400);
+    TEST_ASSERT_FALSE(ctrl.is_quiescent()); // notice still on screen
+
+    ctrl.tick(400 + 2000, ring);
+    TEST_ASSERT_TRUE(ctrl.is_quiescent());
+}
+
 void test_bridge_empty_and_mid_session_disconnect_surface_clean_states() {
     std::vector<uint8_t> storage(16384, 0);
     ptt::PcmRingBuffer ring(storage.data(), storage.size());
@@ -577,6 +607,7 @@ int main() {
     RUN_TEST(test_disconnect_over_10s_after_stop_discards_buffered_session);
     RUN_TEST(test_connected_session_is_not_aborted_by_10s_offline_drop_timer);
     RUN_TEST(test_failed_start_send_preserves_buffered_audio_for_reconnect);
+    RUN_TEST(test_quiescent_only_when_idle_without_queued_work_even_if_bridge_absent);
     RUN_TEST(test_bridge_empty_and_mid_session_disconnect_surface_clean_states);
     RUN_TEST(test_button_b_mid_session_cancels_discards_audio_sends_cancel_and_locks_btn_a);
     RUN_TEST(test_chirp_triggers_for_stop_60s_cap_error_and_offline_cancel);

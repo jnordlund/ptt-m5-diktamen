@@ -5,6 +5,8 @@
 #include <WiFi.h>
 #include <esp_wifi.h>
 
+#include <cstring>
+
 #include "config.h"
 #include "mutex_guard.h"
 
@@ -36,6 +38,7 @@ BridgeLink::BridgeLink(SessionController& controller,
       power_policy_(config::kWifiModemSleepGraceMs),
       discovery_backoff_(config::kWsReconnectIntervalMs, config::kRediscoveryBackoffMaxMs),
       wifi_backoff_(config::kWifiRetryInitialMs, config::kWifiRetryBackoffMaxMs),
+      radio_sleep_policy_(config::kRadioSleepAfterIdleMs),
       auth_header_(std::string("Authorization: Bearer ") + secrets::kBridgeAuthToken) {}
 
 bool BridgeLink::start() {
@@ -72,6 +75,9 @@ void BridgeLink::task_entry(void* param) {
 void BridgeLink::run_loop() {
     while (true) {
         apply_nudge(millis());
+        if (handle_radio_sleep()) {
+            continue;
+        }
         if (WiFi.status() != WL_CONNECTED) {
             // Wake radio to WIFI_PS_NONE before blocking Wi-Fi reconnect scan.
             update_wifi_power_mode(false);
@@ -89,6 +95,14 @@ void BridgeLink::run_loop() {
             }
             vTaskDelay(pdMS_TO_TICKS(250));
             continue;
+        }
+
+        if (reconnect_ws_after_wake_) {
+            reconnect_ws_after_wake_ = false;
+            if (ws_configured_ && !needs_rediscovery_) {
+                // Reconnect straight away instead of waiting out the library's retry interval.
+                connect_websocket(bridge_host_, bridge_port_);
+            }
         }
 
         if (needs_rediscovery_) {
@@ -143,11 +157,90 @@ void BridgeLink::apply_nudge(uint32_t now_ms) {
     if (!nudge_.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
+    radio_sleep_policy_.on_activity(now_ms);
     discovery_backoff_.reset();
     wifi_backoff_.reset();
     next_wifi_attempt_ms_ = now_ms;
     if (needs_rediscovery_) {
         next_discovery_ms_ = now_ms;
+    }
+}
+
+bool BridgeLink::handle_radio_sleep() {
+    bool quiescent = false;
+    if (MutexGuard lock(state_mutex_); lock) {
+        quiescent = controller_.is_quiescent();
+    }
+    const bool want_sleep = radio_sleep_policy_.should_sleep(quiescent, millis());
+    if (want_sleep && !radio_asleep_) {
+        enter_radio_sleep();
+    } else if (!want_sleep && radio_asleep_) {
+        exit_radio_sleep();
+    }
+    if (radio_asleep_) {
+        vTaskDelay(pdMS_TO_TICKS(config::kRadioSleepPollMs));
+        return true;
+    }
+    return false;
+}
+
+void BridgeLink::enter_radio_sleep() {
+    Serial.printf("[net] No button activity for %u s; turning Wi-Fi off until next press\n",
+                  static_cast<unsigned>(config::kRadioSleepAfterIdleMs / 1000U));
+    if (WiFi.status() == WL_CONNECTED) {
+        last_ssid_ = WiFi.SSID().c_str();
+        last_psk_ = WiFi.psk().c_str();
+        last_channel_ = WiFi.channel();
+        const uint8_t* bssid = WiFi.BSSID();
+        has_last_ap_ = (bssid != nullptr) && !last_ssid_.empty();
+        if (has_last_ap_) {
+            std::memcpy(last_bssid_, bssid, sizeof(last_bssid_));
+        }
+    }
+    // Keep ws_configured_ so the socket reconnects straight to the same Bridge on wake,
+    // skipping the mDNS lookup.
+    if (ws_configured_) {
+        ws_.disconnect();
+    }
+    if (mdns_started_) {
+        MDNS.end();
+        mdns_started_ = false;
+    }
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+    applied_power_mode_ = WifiPowerMode::Active;
+    radio_asleep_ = true;
+    // Show "Connecting" rather than red "Offline" if the screen wakes before the radio does.
+    offline_.store(false, std::memory_order_release);
+}
+
+void BridgeLink::exit_radio_sleep() {
+    Serial.println("[net] Button press; turning Wi-Fi back on");
+    WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
+    applied_power_mode_ = WifiPowerMode::Active;
+    radio_asleep_ = false;
+    tracking_disconnect_ = false; // start a fresh rediscovery window after reconnect
+    reconnect_ws_after_wake_ = true;
+    wifi_backoff_.reset();
+    next_wifi_attempt_ms_ = millis();
+
+    if (!has_last_ap_) {
+        return; // ensure_wifi_connected() falls back to a WiFiMulti scan
+    }
+    // Rejoin the last AP on its known channel/BSSID: ~1 s instead of a multi-second scan.
+    const uint32_t start_ms = millis();
+    WiFi.begin(last_ssid_.c_str(), last_psk_.c_str(), last_channel_, last_bssid_);
+    while (WiFi.status() != WL_CONNECTED &&
+           static_cast<uint32_t>(millis() - start_ms) < config::kFastReconnectTimeoutMs) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    const bool joined = (WiFi.status() == WL_CONNECTED);
+    Serial.printf("[net] Fast Wi-Fi rejoin %s after %u ms\n",
+                  joined ? "ok" : "timed out; falling back to scan",
+                  static_cast<unsigned>(millis() - start_ms));
+    if (!joined) {
+        WiFi.disconnect();
     }
 }
 
@@ -159,7 +252,7 @@ void BridgeLink::update_wifi_power_mode(bool wifi_connected) {
             // Bridge absent (rediscovery / reconnect backoff): nothing to stream, so let the
             // radio doze between retries instead of burning WIFI_PS_NONE indefinitely.
             idle_ready = ws_connected ? controller_.is_idle_for_power_save()
-                                      : !controller_.is_capturing();
+                                      : controller_.is_quiescent();
         }
     }
 

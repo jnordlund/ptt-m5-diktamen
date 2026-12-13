@@ -46,6 +46,29 @@ void test_wifi_power_policy_enters_min_modem_sleep_after_idle_grace_and_wakes_im
                       policy.evaluate(false, false, 28000));
 }
 
+void test_radio_sleep_policy_sleeps_after_idle_and_wakes_on_activity() {
+    ptt::RadioSleepPolicy policy(/*sleep_after_idle_ms=*/60000);
+
+    // Boot counts as activity at t=0
+    TEST_ASSERT_FALSE(policy.should_sleep(/*quiescent=*/true, 59999));
+    TEST_ASSERT_TRUE(policy.should_sleep(true, 60000));
+
+    // Never sleeps while a session, result, or queued message is in flight
+    TEST_ASSERT_FALSE(policy.should_sleep(/*quiescent=*/false, 120000));
+
+    // A button press restarts the idle window
+    policy.on_activity(100000);
+    TEST_ASSERT_FALSE(policy.should_sleep(true, 159999));
+    TEST_ASSERT_TRUE(policy.should_sleep(true, 160000));
+}
+
+void test_radio_sleep_policy_handles_millis_wraparound() {
+    ptt::RadioSleepPolicy policy(/*sleep_after_idle_ms=*/1000);
+    policy.on_activity(0xFFFFFF00U);
+    TEST_ASSERT_FALSE(policy.should_sleep(true, 0x00000100U)); // 512 ms later
+    TEST_ASSERT_TRUE(policy.should_sleep(true, 0x000002E8U));  // 1000 ms later
+}
+
 void test_reconnect_backoff_doubles_to_cap_and_resets() {
     ptt::ReconnectBackoff backoff(/*initial_ms=*/2000, /*max_ms=*/30000);
 
@@ -95,6 +118,8 @@ void test_session_rms_tracker_matches_bridge_normalized_rms_across_chunks() {
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_wifi_power_policy_enters_min_modem_sleep_after_idle_grace_and_wakes_immediately);
+    RUN_TEST(test_radio_sleep_policy_sleeps_after_idle_and_wakes_on_activity);
+    RUN_TEST(test_radio_sleep_policy_handles_millis_wraparound);
     RUN_TEST(test_reconnect_backoff_doubles_to_cap_and_resets);
     RUN_TEST(test_reconnect_backoff_does_not_overflow_near_uint32_max);
     RUN_TEST(test_session_rms_tracker_matches_bridge_normalized_rms_across_chunks);

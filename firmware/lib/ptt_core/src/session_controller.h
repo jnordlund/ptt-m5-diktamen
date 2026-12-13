@@ -83,6 +83,10 @@ public:
 
     bool is_capturing() const { return state_ == State::Capturing; }
     bool is_bridge_ready() const { return bridge_ready_; }
+    // Idle with nothing queued for the Bridge, regardless of whether the Bridge is reachable.
+    bool is_quiescent() const {
+        return state_ == State::Idle && !pending_enter_ && !pending_cancel_session_id_.has_value();
+    }
     bool is_idle_for_power_save() const {
         return state_ == State::Idle && bridge_ready_ && !pending_enter_ &&
                !pending_cancel_session_id_.has_value();

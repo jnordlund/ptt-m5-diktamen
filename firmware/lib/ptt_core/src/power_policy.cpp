@@ -25,6 +25,18 @@ WifiPowerMode WifiPowerPolicy::evaluate(bool wifi_connected,
     return WifiPowerMode::Active;
 }
 
+RadioSleepPolicy::RadioSleepPolicy(uint32_t sleep_after_idle_ms)
+    : sleep_after_idle_ms_(sleep_after_idle_ms) {}
+
+void RadioSleepPolicy::on_activity(uint32_t now_ms) {
+    last_activity_ms_ = now_ms;
+}
+
+bool RadioSleepPolicy::should_sleep(bool quiescent, uint32_t now_ms) const {
+    return quiescent &&
+           static_cast<uint32_t>(now_ms - last_activity_ms_) >= sleep_after_idle_ms_;
+}
+
 ReconnectBackoff::ReconnectBackoff(uint32_t initial_ms, uint32_t max_ms)
     : initial_ms_(initial_ms),
       max_ms_(max_ms < initial_ms ? initial_ms : max_ms),
