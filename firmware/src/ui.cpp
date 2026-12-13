@@ -45,16 +45,22 @@ const uint16_t kColorRed = rgb565(255, 71, 87);
 const uint16_t kColorCyan = rgb565(72, 198, 255);
 const uint16_t kColorOrange = rgb565(255, 140, 50);
 
-uint16_t connection_dot_color(ConnectionState state) {
+struct ConnectionStyle {
+    uint16_t accent;
+    const char* title;
+    const char* subtitle;
+};
+
+ConnectionStyle style_for_connection(ConnectionState state) {
     switch (state) {
         case ConnectionState::Ready:
-            return kColorGreen;
+            return {kColorGreen, "REDO", "Håll BtnA och prata"};
         case ConnectionState::Connecting:
-            return kColorYellow;
+            return {kColorYellow, "ANSLUTER...", "Söker Bridge..."};
         case ConnectionState::Offline:
-            return kColorRed;
+            return {kColorRed, "OFFLINE", "Ingen kontakt"};
     }
-    return kColorRed;
+    return {kColorRed, "OFFLINE", "Ingen kontakt"};
 }
 
 } // namespace
@@ -129,8 +135,7 @@ void HandsetUi::render(const UiFrame& frame) {
         frame.connection,
         frame.session.buffering,
         frame.session.muted,
-        frame.battery_pct,
-        frame.charging,
+        frame.battery,
         frame.session.elapsed_ms / 1000U,
         vu_step,
         anim_step,
@@ -168,7 +173,7 @@ void HandsetUi::render(const UiFrame& frame) {
             draw_notice_body(frame, kColorEmptyBg, kColorYellow, "TOMT");
             break;
         case UiPhase::Cancelled:
-            draw_notice_body(frame, kColorCancelledBg, kColorMutedText, "AVBRUTEN");
+            draw_notice_body(frame, kColorCancelledBg, kColorMutedText, nullptr);
             break;
         case UiPhase::Error:
             draw_notice_body(frame, kColorErrorBg, kColorOrange, "FEL");
@@ -183,7 +188,7 @@ void HandsetUi::draw_top_bar(const UiFrame& frame) {
     canvas_.drawFastHLine(0, kTopBarHeight, kScreenWidth, kColorDivider);
 
     // Connection status dot: green = ready, yellow = connecting, red = offline
-    canvas_.fillCircle(12, 12, 5, connection_dot_color(frame.connection));
+    canvas_.fillCircle(12, 12, 5, style_for_connection(frame.connection).accent);
 
     // Mute icon when Chirps are muted
     if (frame.session.muted) {
@@ -191,7 +196,7 @@ void HandsetUi::draw_top_bar(const UiFrame& frame) {
     }
 
     // Battery percentage (red below 15%) + battery fill & USB-C charging icon
-    draw_battery(kScreenWidth - 6, 6, frame.battery_pct, frame.charging);
+    draw_battery(kScreenWidth - 6, 6, frame.battery);
 }
 
 void HandsetUi::draw_mute_icon(int x, int y, uint16_t color) {
@@ -204,7 +209,9 @@ void HandsetUi::draw_mute_icon(int x, int y, uint16_t color) {
     canvas_.drawLine(x, y + 11, x + 12, y + 1, kColorRed);
 }
 
-void HandsetUi::draw_battery(int right_x, int y, std::optional<uint8_t> pct, bool charging) {
+void HandsetUi::draw_battery(int right_x, int y, const BatteryStatus& battery) {
+    const auto pct = battery.pct;
+    const bool charging = battery.charging;
     const bool low_battery = pct.has_value() && (*pct < config::kLowBatteryWarningPct);
     const uint16_t text_color = low_battery ? kColorRed : TFT_WHITE;
     const uint16_t fill_color = charging ? kColorYellow : (low_battery ? kColorRed : kColorGreen);
@@ -252,27 +259,43 @@ void HandsetUi::draw_battery(int right_x, int y, std::optional<uint8_t> pct, boo
     canvas_.setTextDatum(textdatum_t::top_left);
 }
 
+void HandsetUi::draw_wrapped_lines(const std::string& text,
+                                   size_t max_chars,
+                                   size_t max_lines,
+                                   int x,
+                                   int start_y,
+                                   textdatum_t datum) {
+    const auto lines = wrap_utf8_preview(text, max_chars, max_lines);
+    canvas_.setFont(&fonts::efontJA_14);
+    canvas_.setTextDatum(datum);
+    canvas_.setTextColor(TFT_WHITE);
+
+    int y = start_y;
+    constexpr int kLineStepPx = 22;
+    for (const auto& line : lines) {
+        canvas_.drawString(line.c_str(), x, y);
+        y += kLineStepPx;
+    }
+    canvas_.setTextDatum(textdatum_t::top_left);
+}
+
 void HandsetUi::draw_idle_body(const UiFrame& frame) {
     canvas_.fillRect(0, kBodyTop, kScreenWidth, kBodyHeight, kColorIdleBg);
 
-    const bool ready = (frame.connection == ConnectionState::Ready);
-    const bool offline = (frame.connection == ConnectionState::Offline);
-    const uint16_t accent = connection_dot_color(frame.connection);
-    const char* title = ready ? "REDO" : (offline ? "OFFLINE" : "ANSLUTER");
-    const char* subtitle = ready ? "Håll BtnA och prata"
-                                 : (offline ? "Inget Wi-Fi" : "Söker Bridge...");
+    const ConnectionStyle style = style_for_connection(frame.connection);
 
-    // Centered status badge
-    canvas_.drawRoundRect(10, 56, kScreenWidth - 20, 44, 8, accent);
-    canvas_.setFont(&fonts::DejaVu18);
+    // Centered status badge (use DejaVu12 for longer "ANSLUTER..." so it stays comfortably inside)
+    canvas_.drawRoundRect(8, 56, kScreenWidth - 16, 44, 8, style.accent);
+    canvas_.setFont((frame.connection == ConnectionState::Connecting) ? &fonts::DejaVu12
+                                                                      : &fonts::DejaVu18);
     canvas_.setTextDatum(textdatum_t::middle_center);
-    canvas_.setTextColor(accent, kColorIdleBg);
-    canvas_.drawString(title, kScreenWidth / 2, 78);
+    canvas_.setTextColor(style.accent, kColorIdleBg);
+    canvas_.drawString(style.title, kScreenWidth / 2, 78);
 
     // Swedish UTF-8 subtitle
     canvas_.setFont(&fonts::efontJA_14);
     canvas_.setTextColor(TFT_WHITE, kColorIdleBg);
-    canvas_.drawString(subtitle, kScreenWidth / 2, 126);
+    canvas_.drawString(style.subtitle, kScreenWidth / 2, 126);
 
     // Compact control legend at the bottom
     canvas_.setFont(&fonts::DejaVu9);
@@ -294,12 +317,13 @@ void HandsetUi::draw_on_air_body(const UiFrame& frame, float smooth_vu) {
     canvas_.setTextColor(TFT_WHITE, kColorOnAirBg);
     canvas_.drawString("ON AIR", 38, 49);
 
-    // Elapsed timer: "00:04 / 60s"
+    // Elapsed timer: "00:04 / 60s" (formats 60 s cleanly as "01:00 / 60s")
     const uint32_t elapsed_sec =
         std::min<uint32_t>(frame.session.elapsed_ms / 1000U, config::kMaxSessionDurationMs / 1000U);
     char timer_buf[24];
-    std::snprintf(timer_buf, sizeof(timer_buf), "00:%02u / 60s",
-                  static_cast<unsigned>(elapsed_sec));
+    std::snprintf(timer_buf, sizeof(timer_buf), "%02u:%02u / 60s",
+                  static_cast<unsigned>(elapsed_sec / 60U),
+                  static_cast<unsigned>(elapsed_sec % 60U));
     canvas_.setFont(&fonts::DejaVu18);
     canvas_.setTextDatum(textdatum_t::middle_center);
     canvas_.setTextColor(TFT_WHITE, kColorOnAirBg);
@@ -406,18 +430,8 @@ void HandsetUi::draw_result_body(const UiFrame& frame) {
     canvas_.drawFastHLine(8, 58, kScreenWidth - 16, kColorDivider);
 
     // Word-wrapped Swedish UTF-8 preview (åäöÅÄÖ) up to 6 lines with "..." truncation
-    const auto lines =
-        wrap_utf8_preview(frame.session.text, kPreviewCharsPerLine, kPreviewMaxLines);
-    canvas_.setFont(&fonts::efontJA_14);
-    canvas_.setTextDatum(textdatum_t::top_left);
-    canvas_.setTextColor(TFT_WHITE, kColorResultBg);
-
-    int y = 66;
-    constexpr int kLineStepPx = 22;
-    for (const auto& line : lines) {
-        canvas_.drawString(line.c_str(), 8, y);
-        y += kLineStepPx;
-    }
+    draw_wrapped_lines(frame.session.text, kPreviewCharsPerLine, kPreviewMaxLines,
+                       8, 66, textdatum_t::top_left);
 
     canvas_.setFont(&fonts::DejaVu9);
     canvas_.setTextDatum(textdatum_t::middle_center);
@@ -433,23 +447,17 @@ void HandsetUi::draw_notice_body(const UiFrame& frame,
     canvas_.fillRect(0, kBodyTop, kScreenWidth, kBodyHeight, bg);
     canvas_.drawRect(0, kBodyTop, kScreenWidth, kBodyHeight, accent);
 
-    canvas_.setFont(&fonts::DejaVu18);
-    canvas_.setTextDatum(textdatum_t::middle_center);
-    canvas_.setTextColor(accent, bg);
-    canvas_.drawString(title, kScreenWidth / 2, 68);
-
-    const auto lines =
-        wrap_utf8_preview(frame.session.text, kNoticeCharsPerLine, kNoticeMaxLines);
-    canvas_.setFont(&fonts::efontJA_14);
-    canvas_.setTextColor(TFT_WHITE, bg);
-
-    int y = 104;
-    constexpr int kLineStepPx = 22;
-    for (const auto& line : lines) {
-        canvas_.drawString(line.c_str(), kScreenWidth / 2, y);
-        y += kLineStepPx;
+    if (title != nullptr && title[0] != '\0') {
+        canvas_.setFont(&fonts::DejaVu18);
+        canvas_.setTextDatum(textdatum_t::middle_center);
+        canvas_.setTextColor(accent, bg);
+        canvas_.drawString(title, kScreenWidth / 2, 68);
+        draw_wrapped_lines(frame.session.text, kNoticeCharsPerLine, kNoticeMaxLines,
+                           kScreenWidth / 2, 104, textdatum_t::middle_center);
+    } else {
+        draw_wrapped_lines(frame.session.text, kNoticeCharsPerLine, kNoticeMaxLines,
+                           kScreenWidth / 2, 118, textdatum_t::middle_center);
     }
-    canvas_.setTextDatum(textdatum_t::top_left);
 }
 
 } // namespace ptt

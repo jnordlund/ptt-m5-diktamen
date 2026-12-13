@@ -29,26 +29,21 @@ ptt::SessionConfig make_session_config() {
     return cfg;
 }
 
-std::optional<uint8_t> read_battery_pct() {
+ptt::BatteryStatus read_battery_status() {
+    ptt::BatteryStatus status{};
     const int32_t level = M5.Power.getBatteryLevel();
-    if (level < 0 || level > 100) {
-        return std::nullopt;
+    if (level >= 0 && level <= 100) {
+        status.pct = static_cast<uint8_t>(level);
     }
-    return static_cast<uint8_t>(level);
+    status.charging = (M5.Power.isCharging() == m5::Power_Class::is_charging_t::is_charging);
+    return status;
 }
 
-bool read_is_charging() {
-    return M5.Power.isCharging() == m5::Power_Class::is_charging_t::is_charging;
-}
-
-ptt::ConnectionState resolve_connection_state(bool bridge_ready, bool wifi_connected) {
+ptt::ConnectionState resolve_connection_state(bool bridge_ready, bool link_offline) {
     if (bridge_ready) {
         return ptt::ConnectionState::Ready;
     }
-    if (wifi_connected) {
-        return ptt::ConnectionState::Connecting;
-    }
-    return ptt::ConnectionState::Offline;
+    return link_offline ? ptt::ConnectionState::Offline : ptt::ConnectionState::Connecting;
 }
 
 SemaphoreHandle_t g_state_mutex = nullptr;
@@ -62,6 +57,16 @@ ptt::BacklightController g_backlight(ptt::config::kIdleBacklightTimeoutMs,
                                      ptt::config::kWakeDisplayDurationMs);
 bool g_btn_b_woke_screen = false;
 bool g_boot_ok = false;
+
+void render_fatal_error(const char* message) {
+    ptt::UiFrame fatal{};
+    fatal.session.phase = ptt::UiPhase::Error;
+    fatal.session.text = message;
+    fatal.connection = ptt::ConnectionState::Offline;
+    fatal.battery = read_battery_status();
+    fatal.now_ms = millis();
+    g_ui.render(fatal);
+}
 
 } // namespace
 
@@ -89,26 +94,14 @@ void setup() {
     }
 
     if (g_state_mutex == nullptr || !g_audio->begin()) {
-        ptt::UiFrame fatal{};
-        fatal.session.phase = ptt::UiPhase::Error;
-        fatal.session.text = "Audio/PSRAM fel";
-        fatal.battery_pct = read_battery_pct();
-        fatal.charging = read_is_charging();
-        fatal.now_ms = millis();
-        g_ui.render(fatal);
+        render_fatal_error("Audio/PSRAM fel");
         return;
     }
 
     g_bridge_link = std::make_unique<ptt::BridgeLink>(
         *g_controller, *g_audio->ring_buffer(), g_state_mutex);
     if (!g_bridge_link->start()) {
-        ptt::UiFrame fatal{};
-        fatal.session.phase = ptt::UiPhase::Error;
-        fatal.session.text = "Nätverksfel";
-        fatal.battery_pct = read_battery_pct();
-        fatal.charging = read_is_charging();
-        fatal.now_ms = millis();
-        g_ui.render(fatal);
+        render_fatal_error("Nätverksfel");
         return;
     }
 
@@ -199,7 +192,7 @@ void loop() {
         bool should_capture = false;
         bool muted_for_start = false;
         if (ptt::MutexGuard lock(g_state_mutex); lock) {
-            g_controller->on_button_a_down(now_ms, read_battery_pct(), *g_audio->ring_buffer());
+            g_controller->on_button_a_down(now_ms, read_battery_status().pct, *g_audio->ring_buffer());
             should_capture = g_controller->is_capturing();
             if (should_capture) {
                 const bool has_start_chirp =
@@ -271,9 +264,8 @@ void loop() {
 
     if (g_backlight.is_awake()) {
         frame.connection =
-            resolve_connection_state(frame.session.bridge_ready, g_bridge_link->is_wifi_connected());
-        frame.battery_pct = read_battery_pct();
-        frame.charging = read_is_charging();
+            resolve_connection_state(frame.session.bridge_ready, g_bridge_link->is_offline());
+        frame.battery = read_battery_status();
         frame.raw_vu_level = g_audio->latest_vu_level();
         g_ui.render(frame);
     }

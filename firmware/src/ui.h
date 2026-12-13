@@ -17,11 +17,19 @@ enum class ConnectionState {
     Ready,
 };
 
+struct BatteryStatus {
+    std::optional<uint8_t> pct;
+    bool charging = false;
+
+    bool operator==(const BatteryStatus& other) const {
+        return pct == other.pct && charging == other.charging;
+    }
+};
+
 struct UiFrame {
     UiSnapshot session;
-    ConnectionState connection = ConnectionState::Offline;
-    std::optional<uint8_t> battery_pct;
-    bool charging = false;
+    ConnectionState connection = ConnectionState::Connecting;
+    BatteryStatus battery;
     float raw_vu_level = 0.0f;
     uint32_t now_ms = 0;
 };
@@ -37,11 +45,10 @@ public:
 private:
     struct RenderedState {
         UiPhase phase = UiPhase::Connecting;
-        ConnectionState connection = ConnectionState::Offline;
+        ConnectionState connection = ConnectionState::Connecting;
         bool buffering = false;
         bool muted = false;
-        std::optional<uint8_t> battery_pct;
-        bool charging = false;
+        BatteryStatus battery;
         uint32_t elapsed_sec = 0;
         uint8_t vu_step = 0;
         uint8_t anim_step = 0;
@@ -53,8 +60,7 @@ private:
                    connection == other.connection &&
                    buffering == other.buffering &&
                    muted == other.muted &&
-                   battery_pct == other.battery_pct &&
-                   charging == other.charging &&
+                   battery == other.battery &&
                    elapsed_sec == other.elapsed_sec &&
                    vu_step == other.vu_step &&
                    anim_step == other.anim_step &&
@@ -65,7 +71,13 @@ private:
 
     void draw_top_bar(const UiFrame& frame);
     void draw_mute_icon(int x, int y, uint16_t color);
-    void draw_battery(int x, int y, std::optional<uint8_t> pct, bool charging);
+    void draw_battery(int right_x, int y, const BatteryStatus& battery);
+    void draw_wrapped_lines(const std::string& text,
+                            size_t max_chars,
+                            size_t max_lines,
+                            int x,
+                            int start_y,
+                            textdatum_t datum);
     void draw_idle_body(const UiFrame& frame);
     void draw_on_air_body(const UiFrame& frame, float smooth_vu);
     void draw_transcribing_body(const UiFrame& frame, uint8_t anim_step);

@@ -186,8 +186,7 @@ BacklightController::BacklightController(uint32_t idle_timeout_ms, uint32_t wake
     : idle_timeout_ms_(idle_timeout_ms), wake_duration_ms_(wake_duration_ms) {}
 
 void BacklightController::reset_at_boot(uint32_t now_ms) {
-    awake_ = true;
-    sleep_at_ms_ = now_ms + idle_timeout_ms_;
+    on_activity(now_ms);
 }
 
 void BacklightController::on_activity(uint32_t now_ms) {
@@ -204,8 +203,7 @@ bool BacklightController::on_user_wake(uint32_t now_ms) {
 
 void BacklightController::tick(uint32_t now_ms, bool is_idle) {
     if (!is_idle) {
-        awake_ = true;
-        sleep_at_ms_ = now_ms + idle_timeout_ms_;
+        on_activity(now_ms);
         return;
     }
     if (awake_ && static_cast<int32_t>(now_ms - sleep_at_ms_) >= 0) {

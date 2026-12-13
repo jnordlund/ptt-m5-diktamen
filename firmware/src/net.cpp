@@ -87,9 +87,11 @@ void BridgeLink::run_loop() {
                 std::string host;
                 uint16_t port = 0;
                 if (discover_bridge(host, port)) {
+                    offline_.store(false, std::memory_order_release);
                     connect_websocket(host, port);
                     needs_rediscovery_ = false;
                 } else {
+                    offline_.store(true, std::memory_order_release);
                     next_discovery_ms_ = millis() + config::kWsReconnectIntervalMs;
                 }
             }
@@ -103,6 +105,7 @@ void BridgeLink::run_loop() {
         // so trigger mDNS rediscovery if the socket stays offline past kRediscoverAfterOfflineMs.
         if (ws_.isConnected()) {
             tracking_disconnect_ = false;
+            offline_.store(false, std::memory_order_release);
         } else {
             const uint32_t now_ms = millis();
             if (!tracking_disconnect_) {
@@ -111,6 +114,7 @@ void BridgeLink::run_loop() {
             } else if (static_cast<uint32_t>(now_ms - disconnected_since_ms_) >=
                        kRediscoverAfterOfflineMs) {
                 Serial.println("[net] Bridge unreachable; re-running mDNS discovery");
+                offline_.store(true, std::memory_order_release);
                 trigger_rediscovery(now_ms);
                 continue;
             }
@@ -123,7 +127,6 @@ void BridgeLink::run_loop() {
 
 bool BridgeLink::ensure_wifi_connected() {
     if (WiFi.status() == WL_CONNECTED) {
-        wifi_connected_.store(true, std::memory_order_release);
         if (!mdns_started_) {
             mdns_started_ = MDNS.begin("ptt-handset");
             Serial.printf("[net] Wi-Fi connected (%s), IP=%s, mDNS=%s\n",
@@ -134,11 +137,10 @@ bool BridgeLink::ensure_wifi_connected() {
         return true;
     }
 
-    wifi_connected_.store(false, std::memory_order_release);
     mdns_started_ = false;
     const uint8_t status = wifi_multi_.run(5000);
     const bool connected = (status == WL_CONNECTED);
-    wifi_connected_.store(connected, std::memory_order_release);
+    offline_.store(!connected, std::memory_order_release);
     return connected;
 }
 
