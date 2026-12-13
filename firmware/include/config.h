@@ -43,9 +43,7 @@ inline constexpr uint32_t kWsReconnectIntervalMs = 2000;
 inline constexpr uint32_t kResultDisplayMs = 4000;
 inline constexpr uint32_t kNoticeDisplayMs = 2000;
 
-// Chirps & NVS preferences
-inline constexpr uint8_t kDefaultChirpVolume = 140;      // ~55% (under 178/255 battery cap)
-inline constexpr uint8_t kMaxChirpVolume = 178;          // 70% hard battery-safe cap
+// NVS preferences (Chirp volume constants live in ptt_core/chirp_policy.h)
 inline constexpr const char* kNvsNamespace = "ptt_handset";
 inline constexpr const char* kNvsMuteKey = "muted";
 

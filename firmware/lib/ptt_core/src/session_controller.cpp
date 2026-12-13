@@ -8,6 +8,7 @@ constexpr uint8_t kExpectedProtocolVersion = 1;
 constexpr const char* kNoContactMessage = "Ingen kontakt";
 constexpr const char* kBridgeErrorMessage = "Bridge-fel";
 constexpr const char* kCancelledMessage = "Avbruten";
+constexpr const char* kCaptureStartErrorMessage = "Ljudfel";
 
 bool elapsed_since(uint32_t now_ms, uint32_t start_ms, uint32_t duration_ms) {
     return static_cast<uint32_t>(now_ms - start_ms) >= duration_ms;
@@ -65,7 +66,7 @@ void SessionController::on_button_a_up(uint32_t now_ms) {
 }
 
 void SessionController::on_button_b_down(uint32_t now_ms, PcmRingBuffer& ring) {
-    if (state_ != State::Capturing) {
+    if (state_ != State::Capturing && state_ != State::StoppingCapture) {
         return;
     }
 
@@ -105,6 +106,18 @@ void SessionController::on_audio_captured(size_t bytes_written, uint32_t now_ms)
         elapsed_since(now_ms, started_at_ms_, cfg_.max_session_ms)) {
         begin_stopping_capture(now_ms);
     }
+}
+
+void SessionController::on_capture_start_failed(uint32_t now_ms, PcmRingBuffer& ring) {
+    if (state_ != State::Capturing && state_ != State::StoppingCapture) {
+        return;
+    }
+    ring.discard();
+    if (start_sent_) {
+        pending_cancel_session_id_ = session_id_;
+    }
+    ignore_button_until_release_ = true;
+    enter_error(kCaptureStartErrorMessage, now_ms);
 }
 
 void SessionController::on_capture_stopped(uint32_t now_ms) {

@@ -109,19 +109,13 @@ void loop() {
 
     // 2. BtnB pressed during an active Dictation Session -> cancel immediately.
     if (M5.BtnB.wasPressed()) {
-        bool was_capturing = g_audio->is_capturing();
-        if (!was_capturing) {
-            if (ptt::MutexGuard lock(g_state_mutex); lock) {
-                was_capturing = g_controller->is_capturing();
-            }
-        }
-        if (was_capturing) {
+        if (g_audio->is_capturing()) {
             // Stop DMA & end Mic first so no trailing DMA chunks land after discard().
             g_audio->stop_capture();
             (void)g_audio->consume_captured_bytes();
-            if (ptt::MutexGuard lock(g_state_mutex); lock) {
-                g_controller->on_button_b_down(now_ms, *g_audio->ring_buffer());
-            }
+        }
+        if (ptt::MutexGuard lock(g_state_mutex); lock) {
+            g_controller->on_button_b_down(now_ms, *g_audio->ring_buffer());
         }
     }
 
@@ -146,17 +140,22 @@ void loop() {
     // 4. BtnA pressed -> start Dictation Session, play Start-Chirp, and open Mic capture.
     if (M5.BtnA.wasPressed()) {
         bool should_capture = false;
-        bool play_start_chirp = false;
+        bool muted_for_start = false;
         if (ptt::MutexGuard lock(g_state_mutex); lock) {
             g_controller->on_button_a_down(now_ms, read_battery_pct(), *g_audio->ring_buffer());
             should_capture = g_controller->is_capturing();
             if (should_capture) {
-                play_start_chirp = (g_controller->take_pending_chirp() == ptt::ChirpKind::Start);
+                const bool has_start_chirp =
+                    (g_controller->take_pending_chirp() == ptt::ChirpKind::Start);
+                muted_for_start = g_controller->is_muted() || !has_start_chirp;
             }
         }
         if (should_capture) {
-            if (!g_audio->start_capture(play_start_chirp)) {
+            if (!g_audio->start_capture(muted_for_start)) {
                 Serial.println("[handset] Audio capture start failed");
+                if (ptt::MutexGuard lock(g_state_mutex); lock) {
+                    g_controller->on_capture_start_failed(millis(), *g_audio->ring_buffer());
+                }
             }
         }
     }

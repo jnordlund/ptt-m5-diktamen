@@ -46,12 +46,15 @@ bool HandsetAudio::M5CodecAdapter::is_speaker_playing() const {
 bool HandsetAudio::M5CodecAdapter::speaker_begin() {
     auto spk_cfg = M5.Speaker.config();
     spk_cfg.task_pinned_core = kAudioCore;
+    // Small I2S TX ring (~10.7 ms at 48 kHz) keeps Start-Chirp switch under 50 ms.
+    spk_cfg.dma_buf_count = 4;
+    spk_cfg.dma_buf_len = 128;
     M5.Speaker.config(spk_cfg);
     return M5.Speaker.begin();
 }
 
 void HandsetAudio::M5CodecAdapter::speaker_set_volume(uint8_t volume) {
-    M5.Speaker.setVolume(clamp_chirp_volume(volume));
+    M5.Speaker.setVolume(volume);
 }
 
 void HandsetAudio::M5CodecAdapter::speaker_tone(uint16_t frequency_hz, uint16_t duration_ms) {
@@ -68,7 +71,7 @@ void HandsetAudio::M5CodecAdapter::delay_ms(uint16_t ms) {
 }
 
 HandsetAudio::HandsetAudio()
-    : codec_(*this), arbiter_(codec_, config::kDefaultChirpVolume) {}
+    : codec_(*this), arbiter_(codec_, kDefaultChirpVolume) {}
 
 HandsetAudio::~HandsetAudio() {
     stop_capture();
@@ -105,11 +108,11 @@ bool HandsetAudio::begin() {
                   static_cast<unsigned>(config::kSampleRateHz),
                   static_cast<unsigned>(kAudioCore),
                   static_cast<unsigned>(arbiter_.volume()),
-                  static_cast<unsigned>(config::kMaxChirpVolume));
+                  static_cast<unsigned>(kMaxBatterySafeChirpVolume));
     return true;
 }
 
-bool HandsetAudio::start_capture(bool play_start_chirp) {
+bool HandsetAudio::start_capture(bool muted) {
     if (!ring_) {
         return false;
     }
@@ -118,7 +121,7 @@ bool HandsetAudio::start_capture(bool play_start_chirp) {
     }
 
     const uint32_t switch_start_ms = millis();
-    if (!arbiter_.play_start_chirp_and_enter_mic(!play_start_chirp)) {
+    if (!arbiter_.play_start_chirp_and_enter_mic(muted)) {
         Serial.println("[audio] Failed to enter Mic mode after Start-Chirp");
         return false;
     }
@@ -135,19 +138,19 @@ bool HandsetAudio::start_capture(bool play_start_chirp) {
         return false;
     }
 
-    Serial.printf("[audio] Capture started (switch=%u ms, chirp=%d)\n",
+    Serial.printf("[audio] Capture started (switch=%u ms, muted=%d)\n",
                   static_cast<unsigned>(millis() - switch_start_ms),
-                  play_start_chirp ? 1 : 0);
+                  muted ? 1 : 0);
     return true;
 }
 
 void HandsetAudio::stop_capture() {
     capturing_.store(false, std::memory_order_release);
 
-    // Wait for in-flight DMA buffers (at most ~40 ms) to finish their release callback
-    // so the final 20 ms of speech lands in the ring buffer before ending M5.Mic.
+    // Wait for our in-flight DMA release callbacks so the final 20 ms lands in PSRAM
+    // before arbiter_.exit_mic_mode() drains M5.Mic.isRecording() and calls M5.Mic.end().
     const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(250);
-    while ((in_flight_.load(std::memory_order_acquire) > 0 || M5.Mic.isRecording() > 0) &&
+    while (in_flight_.load(std::memory_order_acquire) > 0 &&
            static_cast<int32_t>(xTaskGetTickCount() - deadline) < 0) {
         vTaskDelay(1);
     }

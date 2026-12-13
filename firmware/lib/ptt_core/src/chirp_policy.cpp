@@ -4,7 +4,18 @@ namespace ptt {
 
 namespace {
 
-constexpr int kMaxDrainPolls = 500;
+constexpr uint16_t kMaxDrainPolls = 500;
+constexpr uint16_t kSpeakerDmaTailMs = 4;
+
+template <typename BusyFn>
+uint16_t wait_until_drained(HalfDuplexCodec& codec, BusyFn is_busy) {
+    uint16_t waited_ms = 0;
+    while (waited_ms < kMaxDrainPolls && is_busy()) {
+        codec.delay_ms(1);
+        ++waited_ms;
+    }
+    return waited_ms;
+}
 
 } // namespace
 
@@ -14,7 +25,7 @@ uint8_t clamp_chirp_volume(uint8_t requested_volume) {
                : requested_volume;
 }
 
-std::vector<ChirpToneStep> chirp_pattern(ChirpKind kind) {
+std::vector<ChirpStep> chirp_pattern(ChirpKind kind) {
     switch (kind) {
         case ChirpKind::Start:
             return {{880, 35}};
@@ -32,10 +43,6 @@ std::vector<ChirpToneStep> chirp_pattern(ChirpKind kind) {
 
 HalfDuplexArbiter::HalfDuplexArbiter(HalfDuplexCodec& codec, uint8_t volume)
     : codec_(codec), volume_(clamp_chirp_volume(volume)) {}
-
-void HalfDuplexArbiter::set_volume(uint8_t volume) {
-    volume_ = clamp_chirp_volume(volume);
-}
 
 void HalfDuplexArbiter::ensure_idle() {
     drain_and_end_mic();
@@ -74,7 +81,7 @@ void HalfDuplexArbiter::play_chirp(ChirpKind kind, bool muted) {
         }
     }
 
-    codec_.speaker_set_volume(clamp_chirp_volume(volume_));
+    codec_.speaker_set_volume(volume_);
 
     for (const auto& step : steps) {
         if (step.frequency_hz == 0) {
@@ -84,11 +91,16 @@ void HalfDuplexArbiter::play_chirp(ChirpKind kind, bool muted) {
             continue;
         }
         codec_.speaker_tone(step.frequency_hz, step.duration_ms);
-        for (int i = 0; i < kMaxDrainPolls && codec_.is_speaker_playing(); ++i) {
-            codec_.delay_ms(1);
+        const uint16_t drained_ms =
+            wait_until_drained(codec_, [this]() { return codec_.is_speaker_playing(); });
+        // M5Unified clears isPlaying() once samples are copied to the I2S TX FIFO,
+        // so wait out the remaining acoustic duration before advancing or cutting PA power.
+        if (drained_ms < step.duration_ms) {
+            codec_.delay_ms(static_cast<uint16_t>(step.duration_ms - drained_ms));
         }
     }
 
+    codec_.delay_ms(kSpeakerDmaTailMs);
     drain_and_end_speaker();
 }
 
@@ -97,24 +109,15 @@ bool HalfDuplexArbiter::play_start_chirp_and_enter_mic(bool muted) {
     return enter_mic_mode();
 }
 
-void HalfDuplexArbiter::exit_mic_and_play_chirp(ChirpKind kind, bool muted) {
-    exit_mic_mode();
-    play_chirp(kind, muted);
-}
-
 void HalfDuplexArbiter::drain_and_end_mic() {
-    for (int i = 0; i < kMaxDrainPolls && codec_.is_mic_recording(); ++i) {
-        codec_.delay_ms(1);
-    }
+    wait_until_drained(codec_, [this]() { return codec_.is_mic_recording(); });
     if (codec_.is_mic_running()) {
         codec_.mic_end();
     }
 }
 
 void HalfDuplexArbiter::drain_and_end_speaker() {
-    for (int i = 0; i < kMaxDrainPolls && codec_.is_speaker_playing(); ++i) {
-        codec_.delay_ms(1);
-    }
+    wait_until_drained(codec_, [this]() { return codec_.is_speaker_playing(); });
     if (codec_.is_speaker_running()) {
         codec_.speaker_end();
     }

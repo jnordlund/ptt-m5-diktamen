@@ -20,8 +20,8 @@ public:
 
     bool begin();
 
-    // Optionally plays Start-Chirp before opening Mic and queueing DMA capture.
-    bool start_capture(bool play_start_chirp);
+    // Plays Start-Chirp (unless muted) before opening Mic and queueing DMA capture.
+    bool start_capture(bool muted);
 
     // Drains in-flight DMA buffers into the PSRAM ring buffer and ends M5.Mic.
     void stop_capture();

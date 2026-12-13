@@ -69,6 +69,7 @@ public:
     void set_muted(bool muted);
     bool is_muted() const { return muted_; }
     void on_audio_captured(size_t bytes_written, uint32_t now_ms);
+    void on_capture_start_failed(uint32_t now_ms, PcmRingBuffer& ring);
     void on_capture_stopped(uint32_t now_ms);
 
     void on_bridge_event(const BridgeEvent& event, uint32_t now_ms);

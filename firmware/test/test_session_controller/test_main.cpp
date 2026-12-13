@@ -459,6 +459,52 @@ void test_button_b_double_click_toggles_mute_while_idle_and_suppresses_chirps() 
     TEST_ASSERT_EQUAL(ptt::ChirpKind::Start, ctrl.take_pending_chirp());
 }
 
+void test_cancel_at_60s_cap_race_and_capture_start_failure_never_paste() {
+    std::vector<uint8_t> storage(16384, 0);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    ptt::SessionController ctrl;
+
+    ctrl.on_bridge_event(make_hello_event(), 0);
+
+    // 1. 60 s cap enters StoppingCapture; pressing BtnB before DMA drain still cancels (no stop!)
+    ctrl.on_button_a_down(1000, 80, ring);
+    (void)ctrl.take_pending_chirp();
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, ctrl.next_outbound(1000, ring).kind);
+    std::vector<uint8_t> chunk(1280, 0x99);
+    ring.write(chunk.data(), chunk.size());
+
+    ctrl.tick(61000, ring); // Enters StoppingCapture
+    TEST_ASSERT_FALSE(ctrl.is_capturing());
+    (void)ctrl.take_pending_chirp();
+
+    ctrl.on_button_b_down(61005, ring);
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Cancelled, ctrl.ui_snapshot(61005).phase);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Cancel, ctrl.take_pending_chirp());
+    TEST_ASSERT_EQUAL_UINT32(0, ring.available());
+
+    const auto cancel_action = ctrl.next_outbound(61005, ring);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, cancel_action.kind);
+    TEST_ASSERT_EQUAL_STRING("{\"type\":\"cancel\",\"session_id\":1}", cancel_action.text.c_str());
+
+    // Releasing BtnA afterwards must NOT send stop
+    ctrl.on_button_a_up(61050);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(61050, ring).kind);
+
+    // 2. Hardware capture start failure exits Capturing, triggers Error-Chirp, and locks BtnA
+    ctrl.tick(64000, ring);
+    ctrl.on_button_a_down(65000, 80, ring);
+    (void)ctrl.take_pending_chirp();
+    ctrl.on_capture_start_failed(65010, ring);
+    TEST_ASSERT_FALSE(ctrl.is_capturing());
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Error, ctrl.ui_snapshot(65010).phase);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Error, ctrl.take_pending_chirp());
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(65010, ring).kind);
+
+    ctrl.on_button_a_down(65050, 80, ring);
+    TEST_ASSERT_FALSE(ctrl.is_capturing());
+    ctrl.on_button_a_up(65100);
+}
+
 } // namespace
 
 int main() {
@@ -473,5 +519,6 @@ int main() {
     RUN_TEST(test_button_b_mid_session_cancels_discards_audio_sends_cancel_and_locks_btn_a);
     RUN_TEST(test_chirp_triggers_for_stop_60s_cap_error_and_offline_cancel);
     RUN_TEST(test_button_b_double_click_toggles_mute_while_idle_and_suppresses_chirps);
+    RUN_TEST(test_cancel_at_60s_cap_race_and_capture_start_failure_never_paste);
     return UNITY_END();
 }

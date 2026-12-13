@@ -13,16 +13,16 @@ enum class ChirpKind {
     Error,
 };
 
-struct ChirpToneStep {
-    uint16_t frequency_hz = 0; // 0 represents a silent gap between tones
+struct ChirpStep {
+    uint16_t frequency_hz = 0; // 0 represents a silent gap between Chirp pulses
     uint16_t duration_ms = 0;
 };
 
-inline constexpr uint8_t kDefaultChirpVolume = 140;
-inline constexpr uint8_t kMaxBatterySafeChirpVolume = 178; // 70% battery-safe cap
+inline constexpr uint8_t kDefaultChirpVolume = 140;       // ~55% (under battery-safe cap)
+inline constexpr uint8_t kMaxBatterySafeChirpVolume = 178; // 70% hard battery-safe cap
 
 uint8_t clamp_chirp_volume(uint8_t requested_volume);
-std::vector<ChirpToneStep> chirp_pattern(ChirpKind kind);
+std::vector<ChirpStep> chirp_pattern(ChirpKind kind);
 
 // Strict half-duplex ES8311 codec boundary (Speaker and Mic share ES8311 I2S pins).
 class HalfDuplexCodec {
@@ -50,7 +50,6 @@ public:
     explicit HalfDuplexArbiter(HalfDuplexCodec& codec,
                                uint8_t volume = kDefaultChirpVolume);
 
-    void set_volume(uint8_t volume);
     uint8_t volume() const { return volume_; }
 
     // Ensures both Speaker (AW8737 PA) and Mic are drained and ended at idle.
@@ -62,14 +61,11 @@ public:
     // Drains Mic recording and ends Mic cleanly.
     void exit_mic_mode();
 
-    // Plays a Chirp half-duplex and always powers down Speaker afterwards.
+    // Plays a Chirp half-duplex, waiting out the full acoustic pattern before powering down Speaker.
     void play_chirp(ChirpKind kind, bool muted);
 
     // Start-Chirp (unless muted) -> Speaker.end() -> Mic.begin().
     bool play_start_chirp_and_enter_mic(bool muted);
-
-    // Drain & Mic.end() -> Chirp (unless muted) -> Speaker.end().
-    void exit_mic_and_play_chirp(ChirpKind kind, bool muted);
 
 private:
     void drain_and_end_mic();
