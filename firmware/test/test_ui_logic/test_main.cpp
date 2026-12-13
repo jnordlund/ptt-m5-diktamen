@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -124,6 +125,35 @@ void test_wrap_utf8_preview_wraps_swedish_words_and_ellipsizes_cleanly() {
     TEST_ASSERT_EQUAL_STRING("are", long_word[2].c_str());
 }
 
+void test_battery_filter_holds_steady_while_charging_with_noisy_readings() {
+    ptt::BatteryLevelFilter filter(0.2f);
+    TEST_ASSERT_EQUAL_UINT8(60, *filter.update(60, /*charging=*/true));
+
+    // USB-C charge current makes raw readings bounce +-8 %: display must never drop
+    const uint8_t noisy[] = {52, 68, 55, 66, 53, 67, 58, 62, 54, 65};
+    uint8_t last = 60;
+    for (uint8_t raw : noisy) {
+        const uint8_t shown = *filter.update(raw, /*charging=*/true);
+        TEST_ASSERT_TRUE(shown >= last);
+        TEST_ASSERT_TRUE(shown <= 62);
+        last = shown;
+    }
+
+    // Unreadable sample keeps last shown value
+    TEST_ASSERT_EQUAL_UINT8(last, *filter.update(std::nullopt, true));
+}
+
+void test_battery_filter_only_decreases_while_discharging() {
+    ptt::BatteryLevelFilter filter(0.2f);
+    TEST_ASSERT_FALSE(filter.update(std::nullopt, false).has_value());
+    TEST_ASSERT_EQUAL_UINT8(80, *filter.update(80, false));
+    TEST_ASSERT_EQUAL_UINT8(80, *filter.update(90, false));
+    for (int i = 0; i < 30; ++i) {
+        filter.update(50, false);
+    }
+    TEST_ASSERT_EQUAL_UINT8(50, *filter.displayed());
+}
+
 } // namespace
 
 int main() {
@@ -131,5 +161,7 @@ int main() {
     RUN_TEST(test_backlight_sleeps_after_15s_idle_and_wakes_for_5s_on_btn_b);
     RUN_TEST(test_vu_level_maps_silence_speech_and_clipping_and_smooths_decay);
     RUN_TEST(test_wrap_utf8_preview_wraps_swedish_words_and_ellipsizes_cleanly);
+    RUN_TEST(test_battery_filter_holds_steady_while_charging_with_noisy_readings);
+    RUN_TEST(test_battery_filter_only_decreases_while_discharging);
     return UNITY_END();
 }

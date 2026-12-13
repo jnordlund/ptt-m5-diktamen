@@ -49,6 +49,7 @@ inline constexpr uint32_t kWakeDisplayDurationMs = 5000;
 inline constexpr uint32_t kUiFrameIntervalMs = 33; // ~30 FPS live VU-meter
 inline constexpr uint8_t kDisplayBrightnessAwake = 180;
 inline constexpr uint8_t kLowBatteryWarningPct = 15;
+inline constexpr uint32_t kBatterySampleIntervalMs = 1000;
 
 // NVS preferences (Chirp volume constants live in ptt_core/chirp_policy.h)
 inline constexpr const char* kNvsNamespace = "ptt_handset";

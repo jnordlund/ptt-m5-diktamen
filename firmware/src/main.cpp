@@ -29,14 +29,29 @@ ptt::SessionConfig make_session_config() {
     return cfg;
 }
 
+ptt::BatteryLevelFilter g_battery_filter;
+ptt::BatteryStatus g_battery_status{};
+uint32_t g_battery_sampled_at_ms = 0;
+bool g_battery_sampled = false;
+
+// Samples the PMIC at most every kBatterySampleIntervalMs (raw readings are noisy,
+// especially on USB-C) and returns the filtered, cached status between samples.
 ptt::BatteryStatus read_battery_status() {
-    ptt::BatteryStatus status{};
+    const uint32_t now_ms = millis();
+    if (g_battery_sampled && (now_ms - g_battery_sampled_at_ms) < ptt::config::kBatterySampleIntervalMs) {
+        return g_battery_status;
+    }
+    g_battery_sampled = true;
+    g_battery_sampled_at_ms = now_ms;
+
+    std::optional<uint8_t> raw_pct;
     const int32_t level = M5.Power.getBatteryLevel();
     if (level >= 0 && level <= 100) {
-        status.pct = static_cast<uint8_t>(level);
+        raw_pct = static_cast<uint8_t>(level);
     }
-    status.charging = (M5.Power.isCharging() == m5::Power_Class::is_charging_t::is_charging);
-    return status;
+    g_battery_status.charging = (M5.Power.isCharging() == m5::Power_Class::is_charging_t::is_charging);
+    g_battery_status.pct = g_battery_filter.update(raw_pct, g_battery_status.charging);
+    return g_battery_status;
 }
 
 ptt::ConnectionState resolve_connection_state(bool bridge_ready, bool link_offline) {
