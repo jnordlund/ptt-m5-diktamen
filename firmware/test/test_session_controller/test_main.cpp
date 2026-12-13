@@ -550,11 +550,18 @@ void test_button_b_single_click_sends_enter_when_awake_and_guards_sleep_and_canc
     TEST_ASSERT_EQUAL_STRING("{\"type\":\"cancel\",\"session_id\":2}", cancel_action.text.c_str());
     ctrl.on_button_a_up(1400);
 
-    // M5Unified emits wasSingleClicked() ~250 ms after BtnB release -> must be swallowed!
+    // M5Unified emits wasSingleClicked() ~500 ms after BtnB release -> swallowed even if
+    // a new quick BtnA press happens before the delayed click event arrives!
+    ctrl.on_button_a_down(1450, 80, ring);
+    (void)ctrl.next_outbound(1450, ring); // start session 3
+    ctrl.on_button_a_up(1500);
     TEST_ASSERT_FALSE(ctrl.on_button_b_single_click(true));
+    const auto stop3 = ctrl.next_outbound(1500, ring);
+    TEST_ASSERT_EQUAL_STRING("{\"type\":\"stop\",\"session_id\":3}", stop3.text.c_str());
     TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(1600, ring).kind);
 
-    // Subsequent intentional single-click works again
+    // Subsequent intentional BtnB press + single-click works again immediately
+    ctrl.on_button_b_down(1950, ring);
     TEST_ASSERT_TRUE(ctrl.on_button_b_single_click(true));
     const auto enter_again = ctrl.next_outbound(2000, ring);
     TEST_ASSERT_EQUAL_STRING("{\"type\":\"enter\"}", enter_again.text.c_str());

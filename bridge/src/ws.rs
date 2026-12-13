@@ -3,7 +3,7 @@ use crate::paster::Paster;
 use crate::protocol::{
     BridgeMessage, ErrorCode, HandsetMessage, EXPECTED_SAMPLE_RATE, PROTOCOL_VERSION,
 };
-use crate::session::{run_dictation_worker, WorkerJob};
+use crate::session::{run_worker, WorkerJob};
 use crate::transcriber::Transcriber;
 use futures_util::{SinkExt, StreamExt};
 use std::net::SocketAddr;
@@ -99,7 +99,7 @@ impl Bridge {
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let (job_tx, job_rx) = mpsc::unbounded_channel::<WorkerJob>();
 
-        let worker = tokio::spawn(run_dictation_worker(
+        let worker = tokio::spawn(run_worker(
             job_rx,
             Arc::clone(&self.config),
             Arc::clone(&self.transcriber),

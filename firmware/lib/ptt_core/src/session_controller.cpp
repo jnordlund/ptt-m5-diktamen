@@ -46,7 +46,7 @@ void SessionController::on_button_a_down(uint32_t now_ms,
     session_battery_pct_ = battery_pct;
     start_sent_ = false;
     stop_sent_ = false;
-    suppress_next_btn_b_click_ = false;
+    pending_enter_ = false;
     started_at_ms_ = now_ms;
     stopped_at_ms_ = 0;
     captured_bytes_ = 0;
@@ -68,6 +68,9 @@ void SessionController::on_button_a_up(uint32_t now_ms) {
 
 void SessionController::on_button_b_down(uint32_t now_ms, PcmRingBuffer& ring) {
     if (state_ != State::Capturing && state_ != State::StoppingCapture) {
+        // Any fresh BtnB press outside capture starts a new intentional interaction,
+        // clearing any leftover hold-cancel suppression so the next click isn't eaten.
+        suppress_next_btn_b_click_ = false;
         return;
     }
 

@@ -17,7 +17,7 @@ pub enum WorkerJob {
     },
 }
 
-pub async fn run_dictation_worker(
+pub async fn run_worker(
     mut rx: mpsc::UnboundedReceiver<WorkerJob>,
     config: Arc<Config>,
     transcriber: Arc<dyn Transcriber>,

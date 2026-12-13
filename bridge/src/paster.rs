@@ -74,13 +74,18 @@ mod platform {
         }
     }
 
+    fn ensure_accessibility_trusted() -> Result<(), PasteError> {
+        if !is_accessibility_trusted() {
+            return Err(PasteError::Failed(
+                "macOS Accessibility permission not granted for ptt-bridge".into(),
+            ));
+        }
+        Ok(())
+    }
+
     impl Paster for MacOsPaster {
         fn paste(&self, text: &str) -> Result<(), PasteError> {
-            if !is_accessibility_trusted() {
-                return Err(PasteError::Failed(
-                    "macOS Accessibility permission not granted for ptt-bridge".into(),
-                ));
-            }
+            ensure_accessibility_trusted()?;
             autoreleasepool(|_| {
                 let pb = NSPasteboard::generalPasteboard();
                 paste_with_action(&pb, text, self.restore_delay, post_cmd_v)
@@ -88,11 +93,7 @@ mod platform {
         }
 
         fn send_enter(&self) -> Result<(), PasteError> {
-            if !is_accessibility_trusted() {
-                return Err(PasteError::Failed(
-                    "macOS Accessibility permission not granted for ptt-bridge".into(),
-                ));
-            }
+            ensure_accessibility_trusted()?;
             post_return()
         }
     }
