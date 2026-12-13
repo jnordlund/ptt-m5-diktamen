@@ -1,0 +1,99 @@
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+pub const DEFAULT_BIND_ADDR: &str = "0.0.0.0";
+pub const DEFAULT_PORT: u16 = 8765;
+pub const DEFAULT_LANGUAGE: &str = "sv";
+pub const DEFAULT_MIN_DURATION_MS: u64 = 250;
+pub const DEFAULT_MIN_RMS: f32 = 0.005;
+pub const DEFAULT_MAX_DURATION_S: u64 = 60;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("failed to read config file {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("invalid TOML configuration: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("auth_token must not be empty")]
+    EmptyAuthToken,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub bind_addr: String,
+    pub port: u16,
+    pub auth_token: String,
+    pub model_path: PathBuf,
+    pub language: String,
+    pub min_duration_ms: u64,
+    pub min_rms: f32,
+    pub max_duration_s: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            bind_addr: DEFAULT_BIND_ADDR.to_string(),
+            port: DEFAULT_PORT,
+            auth_token: String::new(),
+            model_path: default_model_path(),
+            language: DEFAULT_LANGUAGE.to_string(),
+            min_duration_ms: DEFAULT_MIN_DURATION_MS,
+            min_rms: DEFAULT_MIN_RMS,
+            max_duration_s: DEFAULT_MAX_DURATION_S,
+        }
+    }
+}
+
+impl Config {
+    pub fn default_config_path() -> PathBuf {
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".config")
+            .join("ptt-m5-diktamen")
+            .join("config.toml")
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self, ConfigError> {
+        let raw = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Self::from_toml_str(&raw)
+    }
+
+    pub fn from_toml_str(raw: &str) -> Result<Self, ConfigError> {
+        let mut cfg: Config = toml::from_str(raw)?;
+        if cfg.auth_token.trim().is_empty() {
+            return Err(ConfigError::EmptyAuthToken);
+        }
+        cfg.model_path = expand_tilde(&cfg.model_path);
+        Ok(cfg)
+    }
+}
+
+fn default_model_path() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Library")
+        .join("Application Support")
+        .join("com.pais.handy")
+        .join("models")
+        .join("pianissimo-sv-Q8_0.gguf")
+}
+
+fn expand_tilde(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    path.to_path_buf()
+}

@@ -1,0 +1,17 @@
+# Example configuration for ptt-bridge
+# Copy to ~/.config/ptt-m5-diktamen/config.toml and set a strong auth_token.
+
+bind_addr = "0.0.0.0"
+port = 8765
+auth_token = "replace-with-a-random-secret-token"
+
+model_path = "/Users/jnordlund/Library/Application Support/com.pais.handy/models/pianissimo-sv-Q8_0.gguf"
+language = "sv"
+
+min_duration_ms = 250
+min_rms = 0.005
+max_duration_s = 60
+
+# Used in subsequent paste ticket (#9)
+restore_delay_ms = 150
+trailing_space = false
