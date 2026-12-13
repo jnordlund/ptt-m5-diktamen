@@ -1,20 +1,10 @@
 #include "ui_logic.h"
 
 #include <algorithm>
-#include <cmath>
 
 namespace ptt {
 
 namespace {
-
-constexpr float kVuFloorDb = -32.0f;   // Calibrated to StickS3 MEMS quiet-room floor (~0.025 RMS)
-constexpr float kVuCeilingDb = -4.0f;  // Calibrated for expressive soft/normal speech (~0.16..0.63 RMS)
-constexpr float kVuAttackAlpha = 0.80f;
-constexpr float kVuDecayFactor = 0.78f;
-
-float clamp_unit(float v) {
-    return std::max(0.0f, std::min(1.0f, v));
-}
 
 size_t utf8_char_len(unsigned char lead) {
     if ((lead & 0x80U) == 0) return 1;
@@ -147,39 +137,6 @@ std::vector<std::string> wrap_utf8_preview(const std::string& text,
     }
 
     return lines;
-}
-
-float compute_vu_level(const int16_t* samples, size_t sample_count) {
-    if (samples == nullptr || sample_count == 0) {
-        return 0.0f;
-    }
-
-    double sum_sq = 0.0;
-    for (size_t i = 0; i < sample_count; ++i) {
-        const double norm = static_cast<double>(samples[i]) / 32768.0;
-        sum_sq += norm * norm;
-    }
-    const double rms = std::sqrt(sum_sq / static_cast<double>(sample_count));
-    if (rms <= 1e-6) {
-        return 0.0f;
-    }
-
-    const float db = static_cast<float>(20.0 * std::log10(rms));
-    const float scaled = (db - kVuFloorDb) / (kVuCeilingDb - kVuFloorDb);
-    return clamp_unit(scaled);
-}
-
-float VuMeter::update(float target_level) {
-    const float clamped = clamp_unit(target_level);
-    if (clamped >= level_) {
-        level_ = level_ + kVuAttackAlpha * (clamped - level_);
-    } else {
-        level_ = std::max(clamped, level_ * kVuDecayFactor);
-        if (level_ < 0.01f) {
-            level_ = 0.0f;
-        }
-    }
-    return level_;
 }
 
 BacklightController::BacklightController(uint32_t idle_timeout_ms, uint32_t wake_duration_ms)

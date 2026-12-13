@@ -195,14 +195,14 @@ ptt-m5-diktamen/
 
 ---
 
-## 8. Verifierade kalibreringsvärden (StickS3 + Bridge)
-Empiriskt uppmätta på fysiska M5Stack StickS3 (`ES8311` + `M5Unified@0.3.1` med default `ADC_VOLUME=0xFF`, `magnification=16`) i vanlig rumsmiljö:
+## 8. Verifierade kalibreringsvärden (Handset + Bridge)
+Empiriskt uppmätta på fysiska M5Stack StickS3 (**Handset**, `ES8311` + `M5Unified@0.3.1` med default `ADC_VOLUME=0xFF`, `magnification=16`) i vanlig rumsmiljö:
 - **MEMS-mikrofon RMS (`min_rms = 0.06`):**
   - Tyst rum (utan tal, 2–3 s): `RMS ≈ 0.026 – 0.034` → avvisas direkt som `empty` (`silence` / `"Tystnad"`) utan Metal-inferens.
   - Lågmält svenskt tal (~15–30 cm): `RMS ≈ 0.160` (~2.7× över tröskeln).
   - Normalt svenskt tal: `RMS ≈ 0.231` (~3.9× över tröskeln).
-  - Live **VU-meter**-intervall kalibrerat till `-32 dBFS .. -4 dBFS` för noll vilobrus och tydligt utslag vid lågmält/normalt tal.
+  - Live **VU-meter**-intervall kalibrerat till `-28 dBFS .. -4 dBFS` så rumsbrus (`<= 0.034`) håller `0` segment och lågmält/normalt tal ger tydligt utslag.
 - **Wi-Fi Modem Sleep (`WIFI_PS_MIN_MODEM`):**
-  - Aktiveras automatiskt efter `2 s` stabilt `Idle` (ansluten **Bridge** utan väntande kontrollmeddelanden) och lägger Core 0 på `10 ms` tick-vila.
-  - Väcks omedelbart tillbaka till `WIFI_PS_NONE` vid `BtnA`-tryck, återanslutning eller pågående **Dictation Session**; PSRAM-buffringen eliminerar borttappad första stavelse.
-  - Verifierad på 250 mAh LiPo-batteri med `140/255`-**Chirps** utan brownout-omstarter.
+  - Aktiveras automatiskt efter `kWifiModemSleepGraceMs = 2000 ms` stabilt `Idle` (ansluten **Bridge** utan väntande kontrollmeddelanden) och lägger Core 0 på `kWifiModemSleepIdleTickMs = 10 ms` tick-vila.
+  - Väcks omedelbart tillbaka till `WIFI_PS_NONE` före Wi-Fi-återanslutning samt vid `BtnA`-tryck (`<= 10 ms` vakningstid på Core 0; total Start-**Chirp** + `M5.Mic.begin()` uppmätt till `61–69 ms` inkl. 35 ms Start-**Chirp**, med 0 tappade första stavelser tack vare PSRAM-buffring).
+  - Batteridrift (250 mAh LiPo) med `140/255`-**Chirps** verifierad utan brownout-omstarter.

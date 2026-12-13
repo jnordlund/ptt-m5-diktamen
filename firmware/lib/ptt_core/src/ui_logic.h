@@ -16,20 +16,6 @@ std::vector<std::string> wrap_utf8_preview(const std::string& text,
                                            size_t max_chars_per_line,
                                            size_t max_lines);
 
-// Computes a perceptually scaled [0.0, 1.0] VU level (-50 dBFS .. -6 dBFS) from 16-bit PCM.
-float compute_vu_level(const int16_t* samples, size_t sample_count);
-
-// Smooths live VU-meter frames with fast attack and gentle release at ~30 FPS.
-class VuMeter {
-public:
-    float update(float target_level);
-    void reset() { level_ = 0.0f; }
-    float level() const { return level_; }
-
-private:
-    float level_ = 0.0f;
-};
-
 // Controls Handset backlight sleep (15 s idle, even on USB-C) and short 5 s wake on BtnB.
 class BacklightController {
 public:

@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 
+#include "audio_metrics.h"
 #include "session_controller.h"
 #include "ui_logic.h"
 

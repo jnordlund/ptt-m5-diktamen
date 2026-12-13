@@ -69,6 +69,10 @@ void BridgeLink::task_entry(void* param) {
 
 void BridgeLink::run_loop() {
     while (true) {
+        if (WiFi.status() != WL_CONNECTED) {
+            // Wake radio to WIFI_PS_NONE before blocking Wi-Fi reconnect scan.
+            update_wifi_power_mode(false);
+        }
         if (!ensure_wifi_connected()) {
             update_wifi_power_mode(false);
             if (ws_configured_) {
@@ -126,7 +130,9 @@ void BridgeLink::run_loop() {
 
         update_wifi_power_mode(true);
         flush_outbound();
-        vTaskDelay(applied_power_mode_ == WifiPowerMode::MinModemSleep ? pdMS_TO_TICKS(10) : 1);
+        vTaskDelay(applied_power_mode_ == WifiPowerMode::MinModemSleep
+                       ? pdMS_TO_TICKS(config::kWifiModemSleepIdleTickMs)
+                       : 1);
     }
 }
 

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cstddef>
 #include <cstdint>
 
 namespace ptt {
@@ -22,20 +21,6 @@ private:
     uint32_t idle_grace_ms_;
     bool tracking_idle_ = false;
     uint32_t idle_since_ms_ = 0;
-};
-
-// Accumulates normalized RMS (matching Bridge's compute_rms) across PCM chunks.
-class SessionRmsTracker {
-public:
-    void reset();
-    void add_samples(const int16_t* samples, size_t sample_count);
-
-    float rms() const;
-    size_t sample_count() const { return sample_count_; }
-
-private:
-    double sum_sq_ = 0.0;
-    size_t sample_count_ = 0;
 };
 
 } // namespace ptt

@@ -5,10 +5,10 @@
 #include <cstdint>
 #include <memory>
 
+#include "audio_metrics.h"
 #include "chirp_policy.h"
 #include "config.h"
 #include "pcm_ring_buffer.h"
-#include "power_policy.h"
 
 namespace ptt {
 

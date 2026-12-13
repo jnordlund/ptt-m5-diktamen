@@ -1,5 +1,4 @@
 #include "audio.h"
-#include "ui_logic.h"
 
 #include <M5Unified.h>
 #include <esp_heap_caps.h>
@@ -206,8 +205,8 @@ void HandsetAudio::on_buffer_released(int16_t* samples, size_t sample_count) {
         const size_t bytes = sample_count * config::kBytesPerSample;
         const size_t written = ring_->write(reinterpret_cast<const uint8_t*>(samples), bytes);
         captured_bytes_delta_.fetch_add(written, std::memory_order_acq_rel);
-        rms_tracker_.add_samples(samples, sample_count);
-        latest_vu_level_.store(compute_vu_level(samples, sample_count),
+        const float chunk_rms = rms_tracker_.add_samples(samples, sample_count);
+        latest_vu_level_.store(vu_level_from_rms(chunk_rms),
                                std::memory_order_release);
     }
 

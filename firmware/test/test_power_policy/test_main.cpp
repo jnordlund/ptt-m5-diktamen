@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "audio_metrics.h"
 #include "power_policy.h"
 
 namespace {

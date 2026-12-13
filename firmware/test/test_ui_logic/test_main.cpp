@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "audio_metrics.h"
 #include "ui_logic.h"
 
 namespace {
@@ -62,15 +63,15 @@ void test_vu_level_maps_silence_speech_and_clipping_and_smooths_decay() {
     TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.0f,
                              ptt::compute_vu_level(silence.data(), silence.size()));
 
-    // Quiet StickS3 MEMS room floor (~ -34 dBFS, amplitude ~650 -> rms ~0.020) stays at 0
-    std::vector<int16_t> floor_noise(320, 650);
+    // Quiet StickS3 MEMS room floor (measured 0.026..0.034 RMS, amplitude ~1114) stays at 0
+    std::vector<int16_t> floor_noise(320, 1114);
     TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f,
                              ptt::compute_vu_level(floor_noise.data(), floor_noise.size()));
 
-    // Soft-to-normal StickS3 speech (~ -16 dBFS, amplitude ~5243 -> rms 0.16) lands mid-bar
+    // Soft-to-normal StickS3 speech (~0.160 RMS, amplitude 5243) lands comfortably mid-bar
     std::vector<int16_t> speech(320, 5243);
     const float speech_vu = ptt::compute_vu_level(speech.data(), speech.size());
-    TEST_ASSERT_TRUE(speech_vu > 0.45f && speech_vu < 0.75f);
+    TEST_ASSERT_TRUE(speech_vu > 0.40f && speech_vu < 0.70f);
 
     // Loud speech / clipping (~ 0 dBFS) saturates at 1.0
     std::vector<int16_t> loud(320, 32767);
