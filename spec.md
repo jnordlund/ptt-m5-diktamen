@@ -325,7 +325,7 @@ Utan `launchd` finns ingen stdout-omdirigering, så appen skriver själv `tracin
 - **Installation:** `bridge/scripts/install-app.sh` bygger `--release`, sätter ihop `PTT Bridge.app` från `bridge/macos/Info.plist` och ikonen, signerar, kopierar till `/Applications` med `ditto`, stoppar och tar bort den gamla LaunchAgent (`launchctl bootout` + radera plisten) och startar appen. Första starten från `/Applications` slår på start vid inloggning; slås den av i menyn förblir den av.
 - **Signering:** med en fast identitet (`PTT_SIGN_IDENTITY`, t.ex. `Apple Development: …`) och ett stabilt bundle-ID. Då knyts Hjälpmedel-behörigheten till appens designated requirement och finns kvar efter ombyggnad. Ad hoc-signering (`-`) är tillåten men skriptet varnar för att behörigheten kan behöva ges på nytt efter varje bygge.
 - **Start vid inloggning:** `SMAppService.mainApp` (`register`/`unregister`) ersätter `launchd`-plisten. Bocken i menyn speglar `SMAppService.status` och visas bara när appen körs från `/Applications`. Kräver macOS godkännande visas "Starta vid inloggning: godkänn i Systeminställningar…", som öppnar Inloggningsobjekt. Eftersom `KeepAlive` försvinner startar ett krascherat Bridge inte om automatiskt. Det är accepterat (se ADR-0001).
-- `bridge/launchd/` tas bort när appen är verifierad. Headless-läget kan fortfarande köras från terminalen.
+- `bridge/launchd/` är borttagen sedan appen verifierats. Headless-läget kan fortfarande köras från terminalen.
 
 ### Utanför Fas 3 (Bridge-appen)
 - Riktig mikrofonförstärkning på Handset (`ES8311` PGA) och **Chirp**-volym inställd från Bridge.
