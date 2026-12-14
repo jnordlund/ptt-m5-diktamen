@@ -1,4 +1,4 @@
-use ptt_bridge::model::{list_models, ModelLoader, ModelManager, TranscriberSlot};
+use ptt_bridge::model::{list_models, models_next_to, ModelLoader, ModelManager, TranscriberSlot};
 use ptt_bridge::settings::{Setting, SettingsStore};
 use ptt_bridge::status::{BridgeEvent, EventSink};
 use ptt_bridge::transcriber::{TranscribeError, TranscribeOptions, Transcriber};
@@ -119,8 +119,11 @@ fn loaded(path: PathBuf, vocabulary_supported: bool) -> BridgeEvent {
     }
 }
 
-fn loading(name: &str) -> BridgeEvent {
-    BridgeEvent::ModelLoading { name: name.into() }
+fn loading(path: PathBuf) -> BridgeEvent {
+    BridgeEvent::ModelLoading {
+        name: stem(&path),
+        path,
+    }
 }
 
 #[test]
@@ -173,7 +176,10 @@ async fn swap_loads_in_background_then_switches_persists_and_announces() {
     let whisper = f.models.join("kb-whisper-vocab.bin");
 
     manager.swap_model(&whisper);
-    assert_eq!(next_event(&mut f.events).await, loading("kb-whisper-vocab"));
+    assert_eq!(
+        next_event(&mut f.events).await,
+        loading(f.models.join("kb-whisper-vocab.bin"))
+    );
     assert_eq!(
         slot.get().model_name(),
         "pianissimo",
@@ -201,7 +207,10 @@ async fn failed_load_keeps_the_old_model_and_does_not_persist() {
     let broken = f.models.join("broken.bin");
 
     manager.swap_model(&broken);
-    assert_eq!(next_event(&mut f.events).await, loading("broken"));
+    assert_eq!(
+        next_event(&mut f.events).await,
+        loading(f.models.join("broken.bin"))
+    );
     match next_event(&mut f.events).await {
         BridgeEvent::ModelLoadFailed {
             name,
@@ -233,12 +242,18 @@ async fn newer_request_supersedes_a_pending_load() {
     );
 
     manager.swap_model(f.models.join("first.bin"));
-    assert_eq!(next_event(&mut f.events).await, loading("first"));
+    assert_eq!(
+        next_event(&mut f.events).await,
+        loading(f.models.join("first.bin"))
+    );
     manager.swap_model(f.models.join("second.bin"));
     manager.swap_model(f.models.join("third.bin"));
     gate.notify_one(); // finish "first"; its result is discarded
 
-    assert_eq!(next_event(&mut f.events).await, loading("third"));
+    assert_eq!(
+        next_event(&mut f.events).await,
+        loading(f.models.join("third.bin"))
+    );
     gate.notify_one();
     assert_eq!(
         next_event(&mut f.events).await,
@@ -263,7 +278,10 @@ async fn swapping_back_to_the_active_model_cancels_a_pending_swap() {
     );
 
     manager.swap_model(f.models.join("other.bin"));
-    assert_eq!(next_event(&mut f.events).await, loading("other"));
+    assert_eq!(
+        next_event(&mut f.events).await,
+        loading(f.models.join("other.bin"))
+    );
     manager.swap_model(f.models.join("pianissimo.gguf"));
     gate.notify_one();
 
@@ -283,7 +301,10 @@ async fn external_model_path_edit_triggers_the_same_hot_swap() {
 
     let whisper = f.models.join("kb-whisper-small.bin");
     f.store.update(Setting::ModelPath(whisper.clone())).unwrap();
-    assert_eq!(next_event(&mut f.events).await, loading("kb-whisper-small"));
+    assert_eq!(
+        next_event(&mut f.events).await,
+        loading(f.models.join("kb-whisper-small.bin"))
+    );
     assert_eq!(
         next_event(&mut f.events).await,
         loaded(f.models.join("kb-whisper-small.bin"), false)
@@ -294,7 +315,10 @@ async fn external_model_path_edit_triggers_the_same_hot_swap() {
     f.store
         .update(Setting::ModelPath(f.models.join("broken.bin")))
         .unwrap();
-    assert_eq!(next_event(&mut f.events).await, loading("broken"));
+    assert_eq!(
+        next_event(&mut f.events).await,
+        loading(f.models.join("broken.bin"))
+    );
     assert!(matches!(
         next_event(&mut f.events).await,
         BridgeEvent::ModelLoadFailed { .. }
@@ -306,13 +330,12 @@ async fn external_model_path_edit_triggers_the_same_hot_swap() {
     assert_eq!(manager.slot().get().model_name(), "kb-whisper-small");
 }
 
-#[tokio::test]
-async fn manager_lists_models_next_to_the_active_one() {
-    let mut f = fixture();
-    std::fs::write(f.models.join("pianissimo.gguf"), b"x").unwrap();
-    std::fs::write(f.models.join("kb-whisper-small.bin"), b"x").unwrap();
-    let manager = start(&mut f, fake_loader(None, Arc::default()));
-    let models = manager.list_models().unwrap();
+#[test]
+fn models_next_to_lists_the_folder_of_the_active_model() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("pianissimo.gguf"), b"x").unwrap();
+    std::fs::write(dir.path().join("kb-whisper-small.bin"), b"x").unwrap();
+    let models = models_next_to(&dir.path().join("pianissimo.gguf")).unwrap();
     assert_eq!(models.len(), 2);
     assert!(models.iter().any(|m| m.name == "pianissimo" && m.active));
 }

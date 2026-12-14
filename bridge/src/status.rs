@@ -32,6 +32,7 @@ pub enum BridgeEvent {
     /// A model is loading; any previous model keeps serving meanwhile.
     ModelLoading {
         name: String,
+        path: PathBuf,
     },
     ModelLoaded {
         name: String,
@@ -52,6 +53,10 @@ pub enum BridgeEvent {
     Settings(SettingsStatus),
     /// Dictation is paused: listener closed and mDNS withdrawn.
     Paused(bool),
+    /// Un-pausing failed (e.g. the port is taken); dictation stays paused.
+    ResumeFailed {
+        message: String,
+    },
 }
 
 impl BridgeEvent {
@@ -219,8 +224,8 @@ pub struct StatusModel {
     pub model_path: Option<PathBuf>,
     /// Whether the serving model accepts `vocabulary`.
     pub vocabulary_supported: bool,
-    /// A model being loaded (hot-swap or start).
-    pub loading_model: Option<String>,
+    /// The name and file of a model being loaded (hot-swap).
+    pub loading_model: Option<(String, PathBuf)>,
     /// The last failed model swap, until the next load attempt.
     pub model_error: Option<String>,
     pub last_latency_ms: Option<u64>,
@@ -229,6 +234,8 @@ pub struct StatusModel {
     pub startup_error: Option<String>,
     pub settings: SettingsStatus,
     pub paused: bool,
+    /// Why the last un-pause failed, until pause is toggled again.
+    pub resume_error: Option<String>,
 }
 
 impl Default for StatusModel {
@@ -249,6 +256,7 @@ impl Default for StatusModel {
             startup_error: None,
             settings: SettingsStatus::default(),
             paused: false,
+            resume_error: None,
         }
     }
 }
@@ -277,8 +285,8 @@ impl StatusModel {
                     self.last_latency_ms = Some(*latency_ms);
                 }
             }
-            BridgeEvent::ModelLoading { name } => {
-                self.loading_model = Some(name.clone());
+            BridgeEvent::ModelLoading { name, path } => {
+                self.loading_model = Some((name.clone(), path.clone()));
                 self.model_error = None;
             }
             BridgeEvent::ModelLoaded {
@@ -301,11 +309,13 @@ impl StatusModel {
             BridgeEvent::Settings(status) => self.settings = status.clone(),
             BridgeEvent::Paused(paused) => {
                 self.paused = *paused;
+                self.resume_error = None;
                 if *paused {
                     self.handset = None;
                     self.active_session = None;
                 }
             }
+            BridgeEvent::ResumeFailed { message } => self.resume_error = Some(message.clone()),
         }
     }
 
@@ -314,6 +324,7 @@ impl StatusModel {
             || self.startup_error.is_some()
             || self.settings.error.is_some()
             || self.model_error.is_some()
+            || self.resume_error.is_some()
         {
             StatusIcon::NeedsAttention
         } else if self.paused {
@@ -348,6 +359,12 @@ impl StatusModel {
         if let Some(err) = &self.model_error {
             entries.push(MenuEntry::info(format!(
                 "⚠ Kunde inte byta modell: {}",
+                one_line(err)
+            )));
+        }
+        if let Some(err) = &self.resume_error {
+            entries.push(MenuEntry::info(format!(
+                "⚠ Kunde inte återuppta diktering: {}",
                 one_line(err)
             )));
         }
@@ -429,23 +446,24 @@ impl StatusModel {
             (None, None) => "Modell: laddar…".into(),
             (None, Some(_)) => "Modell: ej laddad".into(),
         };
-        if let (Some(_), Some(next)) = (&self.model, &self.loading_model) {
+        if let (Some(_), Some((next, _))) = (&self.model, &self.loading_model) {
             row.push_str(&format!(" · laddar {next}…"));
         }
         row
     }
 
     fn model_menu(&self, models: &[ModelEntry]) -> Vec<MenuEntry> {
+        let loading_row = |name: &str| MenuEntry::info(format!("Laddar {name}…"));
         let mut entries = Vec::new();
-        let loading = self.loading_model.as_deref();
-        if let Some(name) = loading {
-            if !models.iter().any(|m| m.name == name) {
-                entries.push(MenuEntry::info(format!("Laddar {name}…")));
+        let loading = self.loading_model.as_ref();
+        if let Some((name, path)) = loading {
+            if !models.iter().any(|m| m.path == *path) {
+                entries.push(loading_row(name));
             }
         }
         for model in models {
-            entries.push(if loading == Some(model.name.as_str()) {
-                MenuEntry::info(format!("Laddar {}…", model.name))
+            entries.push(if loading.is_some_and(|(_, path)| *path == model.path) {
+                loading_row(&model.name)
             } else {
                 MenuEntry::action(&model.name, MenuAction::SwapModel(model.path.clone()))
                     .checked(model.active)
@@ -472,40 +490,48 @@ impl StatusModel {
 }
 
 fn gain_menu(cfg: &Config) -> Vec<MenuEntry> {
-    GAIN_CHOICES
-        .iter()
-        .map(|&(title, gain)| {
-            MenuEntry::action(title, MenuAction::Set(Setting::InputGain(gain)))
-                .checked(cfg.input_gain == gain)
-        })
-        .collect()
+    choice_menu(
+        &GAIN_CHOICES,
+        |gain| cfg.input_gain == gain,
+        Setting::InputGain,
+        cfg.input_gain.as_str(),
+    )
 }
 
 fn sensitivity_menu(cfg: &Config) -> Vec<MenuEntry> {
-    let is = |rms: f32| (cfg.min_rms - rms).abs() < 1e-6;
-    let mut entries: Vec<MenuEntry> = SENSITIVITY_CHOICES
-        .iter()
-        .map(|&(title, rms)| {
-            MenuEntry::action(title, MenuAction::Set(Setting::MinRms(rms))).checked(is(rms))
-        })
-        .collect();
-    if !SENSITIVITY_CHOICES.iter().any(|&(_, rms)| is(rms)) {
-        entries.push(MenuEntry::info(format!("Eget ({})", cfg.min_rms)).checked(true));
-    }
-    entries
+    choice_menu(
+        &SENSITIVITY_CHOICES,
+        |rms| (cfg.min_rms - rms).abs() < 1e-6,
+        Setting::MinRms,
+        &cfg.min_rms.to_string(),
+    )
 }
 
 fn language_menu(cfg: &Config) -> Vec<MenuEntry> {
-    let is = |lang: &str| cfg.language.eq_ignore_ascii_case(lang);
-    let mut entries: Vec<MenuEntry> = LANGUAGE_CHOICES
+    choice_menu(
+        &LANGUAGE_CHOICES,
+        |lang| cfg.language.eq_ignore_ascii_case(lang),
+        |lang| Setting::Language(lang.into()),
+        &cfg.language,
+    )
+}
+
+/// Radio items for `choices`, plus a checked, disabled "Eget (x)" row when the
+/// file holds a value that none of them matches.
+fn choice_menu<T: Copy>(
+    choices: &[(&str, T)],
+    is_current: impl Fn(T) -> bool,
+    setting: impl Fn(T) -> Setting,
+    current: &str,
+) -> Vec<MenuEntry> {
+    let mut entries: Vec<MenuEntry> = choices
         .iter()
-        .map(|&(title, lang)| {
-            MenuEntry::action(title, MenuAction::Set(Setting::Language(lang.into())))
-                .checked(is(lang))
+        .map(|&(title, value)| {
+            MenuEntry::action(title, MenuAction::Set(setting(value))).checked(is_current(value))
         })
         .collect();
-    if !LANGUAGE_CHOICES.iter().any(|&(_, lang)| is(lang)) {
-        entries.push(MenuEntry::info(format!("Eget ({})", cfg.language)).checked(true));
+    if !choices.iter().any(|&(_, value)| is_current(value)) {
+        entries.push(MenuEntry::info(format!("Eget ({current})")).checked(true));
     }
     entries
 }

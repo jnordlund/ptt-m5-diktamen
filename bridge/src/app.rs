@@ -2,7 +2,7 @@
 //! a background thread and reports [`BridgeEvent`]s that are rendered into
 //! the Status Menu (`spec.md` §9, ADR-0001).
 
-use crate::model::list_models;
+use crate::model::models_next_to;
 use crate::service::{
     forward_settings_status, shutdown_signal, warn_if_accessibility_missing, watch_accessibility,
     RunningBridge,
@@ -99,6 +99,16 @@ struct Ui {
     log_path: PathBuf,
     /// The runtime thread has finished (or never started); exit directly.
     runtime_done: bool,
+}
+
+impl Ui {
+    /// The serving model's file, or the configured one before it has loaded.
+    fn active_model_path(&self) -> Option<PathBuf> {
+        self.model
+            .model_path
+            .clone()
+            .or_else(|| Some(self.store.as_ref()?.current().model_path.clone()))
+    }
 }
 
 thread_local! {
@@ -223,14 +233,11 @@ fn runtime_main(
                 exit = &mut exit_requested => break exit,
                 Some(command) = commands.recv() => match command {
                     Command::SwapModel(path) => bridge.models().swap_model(path),
-                    Command::SetPaused(paused) => {
-                        if let Err(err) = bridge.set_paused(paused).await {
-                            error!("Could not resume dictation: {err}");
-                            sink.emit(BridgeEvent::StartupFailed {
-                                message: format!("kunde inte återuppta diktering: {err}"),
-                            });
-                        }
-                    }
+                    // Pausing waits for a queued Dictation Session; Quit must not.
+                    Command::SetPaused(paused) => tokio::select! {
+                        _ = bridge.set_paused(paused) => {}
+                        exit = &mut exit_requested => break exit,
+                    },
                 },
             }
         };
@@ -335,6 +342,8 @@ fn on_action(action: MenuAction) {
             }
         }
         MenuAction::CopyAuthToken => {
+            // The token the running listener accepts; a changed token on disk
+            // only applies after "Starta om Bridge" (see the restart hint).
             if let Some(store) = ui_store() {
                 copy_to_pasteboard(&store.current().auth_token);
             }
@@ -378,13 +387,7 @@ fn copy_to_pasteboard(text: &str) {
 fn choose_model_file() -> Option<PathBuf> {
     let mtm = MainThreadMarker::new().expect("main thread");
     let start_dir = UI.with(|ui| {
-        let ui = ui.borrow();
-        let ui = ui.as_ref()?;
-        let active = ui
-            .model
-            .model_path
-            .clone()
-            .or_else(|| ui.store.as_ref().map(|s| s.current().model_path.clone()))?;
+        let active = ui.borrow().as_ref()?.active_model_path()?;
         active.parent().map(Path::to_path_buf)
     });
 
@@ -430,13 +433,11 @@ fn render() {
         let Some(ui) = guard.as_mut() else { return };
         let icon = ui.model.icon();
         let config = ui.store.as_ref().map(|store| store.current());
-        let models = config
-            .as_ref()
-            .map(|cfg| {
-                let active = ui.model.model_path.as_deref().unwrap_or(&cfg.model_path);
-                let dir = active.parent().unwrap_or(Path::new("."));
-                list_models(dir, active).unwrap_or_else(|err| {
-                    warn!("Could not list models in {}: {err}", dir.display());
+        let models = ui
+            .active_model_path()
+            .map(|active| {
+                models_next_to(&active).unwrap_or_else(|err| {
+                    warn!("Could not list models next to {}: {err}", active.display());
                     Vec::new()
                 })
             })
@@ -498,7 +499,9 @@ fn fill_menu(
                     }
                     Some(action) => {
                         let item = menu_item(mtm, &entry.title, Some(sel!(menuAction:)));
-                        // SAFETY: MenuTarget implements `menuAction:`.
+                        // SAFETY: MenuTarget implements `menuAction:`, and the item
+                        // holds its target weakly: `Ui.target` keeps it alive for
+                        // the lifetime of the app.
                         unsafe { item.setTarget(Some(target)) };
                         actions.push(action.clone());
                         item.setTag(actions.len() as isize);
