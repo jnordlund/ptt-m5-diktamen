@@ -43,7 +43,11 @@ fn fixed_steps_hard_clamp_to_full_scale() {
 fn auto_normalizes_a_quiet_clip_to_minus_one_dbfs() {
     let mut samples = sine(0.1, 1_600);
     let factor = apply_input_gain(&mut samples, InputGain::Auto);
-    assert!(close(peak(&samples), AUTO_TARGET_PEAK), "{}", peak(&samples));
+    assert!(
+        close(peak(&samples), AUTO_TARGET_PEAK),
+        "{}",
+        peak(&samples)
+    );
     assert!(close(factor, AUTO_TARGET_PEAK / 0.1), "{factor}");
 }
 
@@ -55,7 +59,10 @@ fn auto_is_capped_at_plus_24_db_on_near_silent_input() {
     assert!(close(peak(&samples), 0.001 * AUTO_MAX_FACTOR));
 
     let mut zeros = vec![0.0; 100];
-    assert!(close(apply_input_gain(&mut zeros, InputGain::Auto), AUTO_MAX_FACTOR));
+    assert!(close(
+        apply_input_gain(&mut zeros, InputGain::Auto),
+        AUTO_MAX_FACTOR
+    ));
     assert!(zeros.iter().all(|s| *s == 0.0));
 }
 

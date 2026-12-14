@@ -3,6 +3,7 @@
 use crate::protocol::{BridgeMessage, EmptyReason, ErrorCode};
 use crate::settings::SettingsStatus;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use tokio::sync::mpsc;
 
 /// Something the Status Menu may want to show.
@@ -25,8 +26,18 @@ pub enum BridgeEvent {
         session_id: u64,
         outcome: SessionOutcome,
     },
+    /// A model is loading; any previous model keeps serving meanwhile.
+    ModelLoading {
+        name: String,
+    },
     ModelLoaded {
         name: String,
+        vocabulary_supported: bool,
+    },
+    /// A model swap failed; the previous model keeps serving.
+    ModelLoadFailed {
+        path: PathBuf,
+        message: String,
     },
     /// The Bridge could not start (model load, port in use, ...).
     StartupFailed {
@@ -134,6 +145,12 @@ pub struct StatusModel {
     pub handset: Option<SocketAddr>,
     pub battery_pct: Option<u8>,
     pub model: Option<String>,
+    /// Whether the serving model accepts `vocabulary`.
+    pub vocabulary_supported: bool,
+    /// A model being loaded (hot-swap or start).
+    pub loading_model: Option<String>,
+    /// The last failed model swap, until the next load attempt.
+    pub model_error: Option<String>,
     pub last_latency_ms: Option<u64>,
     pub active_session: Option<u64>,
     pub accessibility_trusted: bool,
@@ -147,6 +164,9 @@ impl Default for StatusModel {
             handset: None,
             battery_pct: None,
             model: None,
+            vocabulary_supported: false,
+            loading_model: None,
+            model_error: None,
             last_latency_ms: None,
             active_session: None,
             // Assume trusted until the first check says otherwise, so the
@@ -182,7 +202,26 @@ impl StatusModel {
                     self.last_latency_ms = Some(*latency_ms);
                 }
             }
-            BridgeEvent::ModelLoaded { name } => self.model = Some(name.clone()),
+            BridgeEvent::ModelLoading { name } => {
+                self.loading_model = Some(name.clone());
+                self.model_error = None;
+            }
+            BridgeEvent::ModelLoaded {
+                name,
+                vocabulary_supported,
+            } => {
+                self.model = Some(name.clone());
+                self.vocabulary_supported = *vocabulary_supported;
+                self.loading_model = None;
+                self.model_error = None;
+            }
+            BridgeEvent::ModelLoadFailed { path, message } => {
+                self.loading_model = None;
+                self.model_error = Some(format!(
+                    "{}: {message}",
+                    crate::transcriber::model_name_of(path)
+                ));
+            }
             BridgeEvent::StartupFailed { message } => self.startup_error = Some(message.clone()),
             BridgeEvent::AccessibilityTrusted(trusted) => self.accessibility_trusted = *trusted,
             BridgeEvent::Settings(status) => self.settings = status.clone(),
@@ -193,12 +232,15 @@ impl StatusModel {
         if !self.accessibility_trusted
             || self.startup_error.is_some()
             || self.settings.error.is_some()
+            || self.model_error.is_some()
         {
             StatusIcon::NeedsAttention
         } else if self.model.is_none() {
             StatusIcon::LoadingModel
         } else if self.active_session.is_some() {
             StatusIcon::Session
+        } else if self.loading_model.is_some() {
+            StatusIcon::LoadingModel
         } else {
             StatusIcon::Ready
         }
@@ -215,6 +257,12 @@ impl StatusModel {
         if let Some(err) = &self.startup_error {
             entries.push(MenuEntry::Info(format!(
                 "⚠ Bridge kunde inte starta: {}",
+                one_line(err)
+            )));
+        }
+        if let Some(err) = &self.model_error {
+            entries.push(MenuEntry::Info(format!(
+                "⚠ Kunde inte byta modell: {}",
                 one_line(err)
             )));
         }
@@ -262,14 +310,18 @@ impl StatusModel {
     }
 
     fn model_row(&self) -> String {
-        match (&self.model, &self.startup_error) {
+        let mut row = match (&self.model, &self.startup_error) {
             (Some(name), _) => match self.last_latency_ms {
                 Some(ms) => format!("Modell: {name} · senast {ms} ms"),
                 None => format!("Modell: {name}"),
             },
             (None, None) => "Modell: laddar…".into(),
             (None, Some(_)) => "Modell: ej laddad".into(),
+        };
+        if let (Some(_), Some(next)) = (&self.model, &self.loading_model) {
+            row.push_str(&format!(" · laddar {next}…"));
         }
+        row
     }
 }
 

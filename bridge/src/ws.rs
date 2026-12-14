@@ -1,3 +1,4 @@
+use crate::model::TranscriberSlot;
 use crate::paster::Paster;
 use crate::protocol::{
     BridgeMessage, ErrorCode, HandsetMessage, EXPECTED_SAMPLE_RATE, PROTOCOL_VERSION,
@@ -5,7 +6,6 @@ use crate::protocol::{
 use crate::session::{run_worker, WorkerJob};
 use crate::settings::LiveConfig;
 use crate::status::{BridgeEvent, EventSink, SessionOutcome};
-use crate::transcriber::Transcriber;
 use futures_util::{SinkExt, StreamExt};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -22,7 +22,7 @@ pub struct Bridge {
     listener: TcpListener,
     local_addr: SocketAddr,
     config: LiveConfig,
-    transcriber: Arc<dyn Transcriber>,
+    transcribers: TranscriberSlot,
     paster: Arc<dyn Paster>,
     events: EventSink,
 }
@@ -65,7 +65,7 @@ impl HandsetSlot {
 struct BridgeContext {
     config: LiveConfig,
     events: EventSink,
-    transcriber: Arc<dyn Transcriber>,
+    transcribers: TranscriberSlot,
     job_tx: mpsc::UnboundedSender<WorkerJob>,
     shutdown_rx: watch::Receiver<bool>,
     handset_slot: Arc<HandsetSlot>,
@@ -79,10 +79,11 @@ struct ActiveDictation {
 impl Bridge {
     pub async fn bind(
         config: impl Into<LiveConfig>,
-        transcriber: Arc<dyn Transcriber>,
+        transcribers: impl Into<TranscriberSlot>,
         paster: Arc<dyn Paster>,
     ) -> Result<Self, std::io::Error> {
         let config = config.into();
+        let transcribers = transcribers.into();
         let addr = {
             let cfg = config.get();
             format!("{}:{}", cfg.bind_addr, cfg.port)
@@ -93,7 +94,7 @@ impl Bridge {
             listener,
             local_addr,
             config,
-            transcriber,
+            transcribers,
             paster,
             events: EventSink::default(),
         })
@@ -116,7 +117,7 @@ impl Bridge {
         let worker = tokio::spawn(run_worker(
             job_rx,
             self.config.clone(),
-            Arc::clone(&self.transcriber),
+            self.transcribers.clone(),
             Arc::clone(&self.paster),
             self.events.clone(),
         ));
@@ -124,7 +125,7 @@ impl Bridge {
         let ctx = BridgeContext {
             config: self.config,
             events: self.events,
-            transcriber: self.transcriber,
+            transcribers: self.transcribers,
             job_tx,
             shutdown_rx: shutdown_rx.clone(),
             handset_slot: Arc::new(HandsetSlot::default()),
@@ -214,7 +215,7 @@ async fn handle_handset(stream: TcpStream, peer: SocketAddr, mut ctx: BridgeCont
 
     let _ = reply_tx.send(BridgeMessage::Hello {
         v: PROTOCOL_VERSION,
-        model: ctx.transcriber.model_name().to_string(),
+        model: ctx.transcribers.get().model_name().to_string(),
         ready: true,
     });
 

@@ -1,10 +1,11 @@
 use futures_util::{SinkExt, StreamExt};
 use ptt_bridge::config::{Config, InputGain};
+use ptt_bridge::model::TranscriberSlot;
 use ptt_bridge::paster::{PasteError, Paster};
 use ptt_bridge::protocol::EmptyReason;
 use ptt_bridge::settings::{Setting, SettingsStore};
 use ptt_bridge::status::{BridgeEvent, SessionOutcome};
-use ptt_bridge::transcriber::{TranscribeError, Transcriber};
+use ptt_bridge::transcriber::{TranscribeError, TranscribeOptions, Transcriber};
 use ptt_bridge::ws::Bridge;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -108,6 +109,8 @@ struct FakeTranscriber {
     received_lengths: Arc<Mutex<Vec<usize>>>,
     received_languages: Arc<Mutex<Vec<Option<String>>>>,
     received_peaks: Arc<Mutex<Vec<f32>>>,
+    received_vocabularies: Arc<Mutex<Vec<Vec<String>>>>,
+    vocabulary: bool,
 }
 
 impl FakeTranscriber {
@@ -133,6 +136,8 @@ impl FakeTranscriber {
                 received_lengths: Arc::clone(&log),
                 received_languages: Arc::new(Mutex::new(Vec::new())),
                 received_peaks: Arc::new(Mutex::new(Vec::new())),
+                received_vocabularies: Arc::new(Mutex::new(Vec::new())),
+                vocabulary: false,
             },
             log,
         )
@@ -147,6 +152,8 @@ impl FakeTranscriber {
             received_lengths: Arc::new(Mutex::new(Vec::new())),
             received_languages: Arc::new(Mutex::new(Vec::new())),
             received_peaks: Arc::new(Mutex::new(Vec::new())),
+            received_vocabularies: Arc::new(Mutex::new(Vec::new())),
+            vocabulary: false,
         }
     }
 }
@@ -156,11 +163,20 @@ impl Transcriber for FakeTranscriber {
         &self.model_name
     }
 
+    fn supports_vocabulary(&self) -> bool {
+        self.vocabulary
+    }
+
     fn transcribe(
         &self,
         pcm_f32: &[f32],
-        language: Option<&str>,
+        options: &TranscribeOptions,
     ) -> Result<String, TranscribeError> {
+        let language = options.language;
+        self.received_vocabularies
+            .lock()
+            .unwrap()
+            .push(options.vocabulary.to_vec());
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
         }
@@ -653,11 +669,15 @@ async fn input_gain_amplifies_after_the_silence_gate_per_dictation_session() {
     stream_dictation_session(&mut ws, 1, &speech).await;
     assert_eq!(recv_json(&mut ws).await["type"], "result");
 
-    store.update(Setting::InputGain(InputGain::Plus6Db)).unwrap();
+    store
+        .update(Setting::InputGain(InputGain::Plus6Db))
+        .unwrap();
     stream_dictation_session(&mut ws, 2, &speech).await;
     assert_eq!(recv_json(&mut ws).await["type"], "result");
 
-    store.update(Setting::InputGain(InputGain::Plus18Db)).unwrap();
+    store
+        .update(Setting::InputGain(InputGain::Plus18Db))
+        .unwrap();
     stream_dictation_session(&mut ws, 3, &quiet).await;
     let reply = recv_json(&mut ws).await;
     assert_eq!(reply["type"], "empty");
@@ -675,6 +695,69 @@ async fn input_gain_amplifies_after_the_silence_gate_per_dictation_session() {
     assert!((peaks[0] - 0.1).abs() < 0.001, "off: {peaks:?}");
     assert!((peaks[1] - 0.2).abs() < 0.002, "+6 dB: {peaks:?}");
     assert!((peaks[2] - 0.891).abs() < 0.002, "auto: {peaks:?}");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn vocabulary_is_passed_only_to_models_that_support_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "bind_addr = \"127.0.0.1\"\nport = 0\nauth_token = \"top-secret\"\n",
+    )
+    .unwrap();
+    let (store, _) = SettingsStore::load_or_create(&path).unwrap();
+
+    let (mut parakeet, _) = FakeTranscriber::new("fake-parakeet", "Hej.");
+    parakeet.vocabulary = true;
+    let parakeet_vocab = Arc::clone(&parakeet.received_vocabularies);
+    let (whisper, _) = FakeTranscriber::new("fake-whisper", "Hej.");
+    let whisper_vocab = Arc::clone(&whisper.received_vocabularies);
+    let whisper_languages = Arc::clone(&whisper.received_languages);
+
+    let slot = TranscriberSlot::from(Arc::new(parakeet));
+    let (paster, _) = FakePaster::new();
+    let bridge = Bridge::bind(store.live(), slot.clone(), Arc::new(paster))
+        .await
+        .expect("bind bridge");
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+    let (mut ws, hello) = connect_handset(addr).await;
+    assert_eq!(hello["model"], "fake-parakeet");
+    let pcm = synth_sine_pcm_i16(8_000, 8_000);
+
+    stream_dictation_session(&mut ws, 1, &pcm).await;
+    assert_eq!(recv_json(&mut ws).await["type"], "result");
+    store
+        .update(Setting::Vocabulary(vec!["Klang".into(), "StickS3".into()]))
+        .unwrap();
+    stream_dictation_session(&mut ws, 2, &pcm).await;
+    assert_eq!(recv_json(&mut ws).await["type"], "result");
+
+    // Hot-swap between sessions: the next session uses the new model.
+    slot.set(Arc::new(whisper));
+    store.update(Setting::Language("auto".into())).unwrap();
+    stream_dictation_session(&mut ws, 3, &pcm).await;
+    assert_eq!(recv_json(&mut ws).await["type"], "result");
+
+    assert_eq!(
+        *parakeet_vocab.lock().unwrap(),
+        vec![vec![], vec!["Klang".to_string(), "StickS3".to_string()]]
+    );
+    assert_eq!(
+        *whisper_vocab.lock().unwrap(),
+        vec![Vec::<String>::new()],
+        "a model without vocabulary support gets no vocabulary"
+    );
+    assert_eq!(*whisper_languages.lock().unwrap(), vec![None]);
+
+    drop(ws);
+    let (_ws, hello) = connect_handset(addr).await;
+    assert_eq!(
+        hello["model"], "fake-whisper",
+        "hello reports the active model"
+    );
     handle.shutdown().await;
 }
 

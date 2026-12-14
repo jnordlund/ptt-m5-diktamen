@@ -1,11 +1,13 @@
 //! Bridge lifecycle shared by the headless CLI and the menu bar app.
 
 use crate::mdns::MdnsAdvertiser;
+use crate::model::{ModelLoader, ModelManager};
 use crate::paster::{default_paster, is_accessibility_trusted};
-use crate::settings::SettingsStore;
+use crate::settings::{LiveConfig, SettingsStore};
 use crate::status::{BridgeEvent, EventSink};
-use crate::transcriber::{PianissimoTranscriber, Transcriber};
+use crate::transcriber::{LocalTranscriber, Transcriber};
 use crate::ws::{Bridge, BridgeHandle};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -16,31 +18,40 @@ pub type ServiceError = Box<dyn std::error::Error + Send + Sync>;
 /// How often the Accessibility (TCC) grant is re-checked.
 pub const ACCESSIBILITY_POLL: Duration = Duration::from_secs(5);
 
-/// A started Bridge: WebSocket listener, worker and mDNS advertisement.
+/// A started Bridge: WebSocket listener, worker, model hot-swap and mDNS.
 pub struct RunningBridge {
     handle: BridgeHandle,
     mdns: MdnsAdvertiser,
+    models: ModelManager,
 }
 
 impl RunningBridge {
     /// Load and warm up the model, bind the listener and advertise over mDNS.
     pub async fn start(
-        store: &SettingsStore,
+        store: &Arc<SettingsStore>,
         events: Option<mpsc::UnboundedSender<BridgeEvent>>,
     ) -> Result<Self, ServiceError> {
         let config = store.current();
         let sink = events.clone().map(EventSink::new).unwrap_or_default();
 
-        let load_cfg = Arc::clone(&config);
-        let transcriber =
-            tokio::task::spawn_blocking(move || PianissimoTranscriber::load_and_warmup(&load_cfg))
-                .await??;
+        let loader = local_model_loader(store.live());
+        let model_path = config.model_path.clone();
+        let load = Arc::clone(&loader);
+        let transcriber = tokio::task::spawn_blocking(move || load(&model_path)).await??;
         sink.emit(BridgeEvent::ModelLoaded {
             name: transcriber.model_name().to_string(),
+            vocabulary_supported: transcriber.supports_vocabulary(),
         });
+        let models = ModelManager::start(
+            transcriber,
+            config.model_path.clone(),
+            Arc::clone(store),
+            loader,
+            sink,
+        );
 
         let paster = default_paster(Duration::from_millis(config.restore_delay_ms));
-        let mut bridge = Bridge::bind(store.live(), Arc::new(transcriber), paster).await?;
+        let mut bridge = Bridge::bind(store.live(), models.slot(), paster).await?;
         if let Some(tx) = events {
             bridge = bridge.with_events(tx);
         }
@@ -49,14 +60,33 @@ impl RunningBridge {
 
         let mdns = MdnsAdvertiser::start(local_addr.port())?;
         let handle = bridge.spawn();
-        Ok(Self { handle, mdns })
+        Ok(Self {
+            handle,
+            mdns,
+            models,
+        })
+    }
+
+    /// Model listing and hot-swap, for the Status Menu.
+    pub fn models(&self) -> &ModelManager {
+        &self.models
     }
 
     /// Withdraw mDNS first so the Handset stops finding us, then close the listener.
     pub async fn shutdown(self) {
         self.mdns.shutdown();
+        drop(self.models);
         self.handle.shutdown().await;
     }
+}
+
+/// Loads `transcribe-cpp` models, warming up with the current language hint.
+fn local_model_loader(config: LiveConfig) -> ModelLoader {
+    Arc::new(move |path: &Path| {
+        let cfg = config.get();
+        let transcriber = LocalTranscriber::load_and_warmup(path, cfg.language_hint())?;
+        Ok(Arc::new(transcriber) as Arc<dyn Transcriber>)
+    })
 }
 
 /// Log an actionable warning when Accessibility is missing (Cmd+V would be blocked).

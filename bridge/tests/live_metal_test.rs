@@ -2,7 +2,7 @@ use futures_util::{SinkExt, StreamExt};
 use ptt_bridge::config::Config;
 use ptt_bridge::mdns::MdnsAdvertiser;
 use ptt_bridge::paster::NoopPaster;
-use ptt_bridge::transcriber::PianissimoTranscriber;
+use ptt_bridge::transcriber::LocalTranscriber;
 use ptt_bridge::ws::Bridge;
 use std::process::Command;
 use std::sync::Arc;
@@ -58,8 +58,10 @@ auth_token = "live-test-token"
     )
     .expect("valid config");
 
-    let transcriber =
-        Arc::new(PianissimoTranscriber::load_and_warmup(&cfg).expect("load Pianissimo on Metal"));
+    let transcriber = Arc::new(
+        LocalTranscriber::load_and_warmup(&cfg.model_path, cfg.language_hint())
+            .expect("load Pianissimo on Metal"),
+    );
     let bridge = Bridge::bind(cfg, transcriber, Arc::new(NoopPaster))
         .await
         .expect("bind live bridge");

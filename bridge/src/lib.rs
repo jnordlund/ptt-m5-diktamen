@@ -4,6 +4,7 @@ pub mod config;
 pub mod gain;
 pub mod logging;
 pub mod mdns;
+pub mod model;
 pub mod paster;
 pub mod protocol;
 pub mod service;
