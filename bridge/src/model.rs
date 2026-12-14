@@ -231,8 +231,10 @@ impl Swapper {
 
     fn announce_loaded(&self) {
         let transcriber = self.slot.get();
-        self.events
-            .emit(BridgeEvent::model_loaded(transcriber.as_ref()));
+        self.events.emit(BridgeEvent::model_loaded(
+            &self.active(),
+            transcriber.as_ref(),
+        ));
     }
 }
 

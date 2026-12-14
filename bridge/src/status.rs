@@ -1,10 +1,12 @@
 //! Status events the Bridge runtime publishes for the Status Menu.
 
+use crate::config::{Config, InputGain, AUTO_LANGUAGE};
+use crate::model::ModelEntry;
 use crate::protocol::{BridgeMessage, EmptyReason, ErrorCode};
-use crate::settings::SettingsStatus;
+use crate::settings::{Setting, SettingsStatus};
 use crate::transcriber::Transcriber;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 
 /// Something the Status Menu may want to show.
@@ -33,6 +35,7 @@ pub enum BridgeEvent {
     },
     ModelLoaded {
         name: String,
+        path: PathBuf,
         vocabulary_supported: bool,
     },
     /// A model swap failed; the previous model keeps serving.
@@ -47,13 +50,16 @@ pub enum BridgeEvent {
     },
     AccessibilityTrusted(bool),
     Settings(SettingsStatus),
+    /// Dictation is paused: listener closed and mDNS withdrawn.
+    Paused(bool),
 }
 
 impl BridgeEvent {
     /// `ModelLoaded` for the model now serving Dictation Sessions.
-    pub fn model_loaded(transcriber: &dyn Transcriber) -> Self {
+    pub fn model_loaded(path: &Path, transcriber: &dyn Transcriber) -> Self {
         Self::ModelLoaded {
             name: transcriber.model_name().to_string(),
+            path: path.to_path_buf(),
             vocabulary_supported: transcriber.supports_vocabulary(),
         }
     }
@@ -104,52 +110,104 @@ pub enum StatusIcon {
     Ready,
     Session,
     LoadingModel,
+    Paused,
     NeedsAttention,
 }
 
-/// A Status Menu action, carried as the `NSMenuItem` tag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a Status Menu item does when chosen.
+#[derive(Debug, Clone, PartialEq)]
 pub enum MenuAction {
     GrantAccessibility,
     ShowLog,
     Restart,
     Quit,
+    /// Persist one setting to `config.toml`; applies to the next Dictation Session.
+    Set(Setting),
+    /// Hot-swap to the model at this path.
+    SwapModel(PathBuf),
+    /// Pick a model file with an open panel, then hot-swap to it.
+    ChooseModelFile,
+    OpenConfig,
+    SetPaused(bool),
+    CopyAuthToken,
 }
 
-impl MenuAction {
-    const ALL: [MenuAction; 4] = [
-        MenuAction::GrantAccessibility,
-        MenuAction::ShowLog,
-        MenuAction::Restart,
-        MenuAction::Quit,
-    ];
-
-    /// Non-zero tag (0 is AppKit's default for untagged items).
-    pub fn tag(self) -> isize {
-        Self::ALL.iter().position(|a| *a == self).expect("listed") as isize + 1
-    }
-
-    pub fn from_tag(tag: isize) -> Option<Self> {
-        usize::try_from(tag - 1)
-            .ok()
-            .and_then(|i| Self::ALL.get(i).copied())
-    }
+/// One clickable or read-only row. Items without an action render disabled.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuItem {
+    pub title: String,
+    pub action: Option<MenuAction>,
+    pub checked: bool,
 }
 
 /// One row of the Status Menu.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum MenuEntry {
-    /// Read-only text (rendered disabled).
-    Info(String),
-    Action {
+    Item(MenuItem),
+    Submenu {
         title: String,
-        action: MenuAction,
+        entries: Vec<MenuEntry>,
     },
     Separator,
 }
 
+impl MenuEntry {
+    /// A read-only (disabled) row.
+    pub fn info(title: impl Into<String>) -> Self {
+        Self::Item(MenuItem {
+            title: title.into(),
+            action: None,
+            checked: false,
+        })
+    }
+
+    pub fn action(title: impl Into<String>, action: MenuAction) -> Self {
+        Self::Item(MenuItem {
+            title: title.into(),
+            action: Some(action),
+            checked: false,
+        })
+    }
+
+    fn checked(mut self, checked: bool) -> Self {
+        if let Self::Item(item) = &mut self {
+            item.checked = checked;
+        }
+        self
+    }
+
+    fn submenu(title: &str, entries: Vec<MenuEntry>) -> Self {
+        Self::Submenu {
+            title: title.into(),
+            entries,
+        }
+    }
+}
+
+/// The settings the Status Menu shows; read from the settings store whenever
+/// the menu is rebuilt, so hand edits of `config.toml` show up.
+#[derive(Debug, Clone, Copy)]
+pub struct MenuSettings<'a> {
+    pub config: &'a Config,
+    /// Models next to the active one (see `model::list_models`).
+    pub models: &'a [ModelEntry],
+}
+
 /// Longest error text shown in a single menu row.
 const MAX_MESSAGE_CHARS: usize = 80;
+
+const GAIN_CHOICES: [(&str, InputGain); 5] = [
+    ("Av", InputGain::Off),
+    ("+6 dB", InputGain::Plus6Db),
+    ("+12 dB", InputGain::Plus12Db),
+    ("+18 dB", InputGain::Plus18Db),
+    ("Auto", InputGain::Auto),
+];
+
+/// Silence Gate presets (`spec.md` §8–9).
+const SENSITIVITY_CHOICES: [(&str, f32); 3] = [("Låg", 0.06), ("Normal", 0.04), ("Hög", 0.035)];
+
+const LANGUAGE_CHOICES: [(&str, &str); 2] = [("Svenska", "sv"), ("Automatiskt", AUTO_LANGUAGE)];
 
 /// What the Status Menu shows, folded from [`BridgeEvent`]s.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +215,8 @@ pub struct StatusModel {
     pub handset: Option<SocketAddr>,
     pub battery_pct: Option<u8>,
     pub model: Option<String>,
+    /// The file the serving model was loaded from.
+    pub model_path: Option<PathBuf>,
     /// Whether the serving model accepts `vocabulary`.
     pub vocabulary_supported: bool,
     /// A model being loaded (hot-swap or start).
@@ -168,6 +228,7 @@ pub struct StatusModel {
     pub accessibility_trusted: bool,
     pub startup_error: Option<String>,
     pub settings: SettingsStatus,
+    pub paused: bool,
 }
 
 impl Default for StatusModel {
@@ -176,6 +237,7 @@ impl Default for StatusModel {
             handset: None,
             battery_pct: None,
             model: None,
+            model_path: None,
             vocabulary_supported: false,
             loading_model: None,
             model_error: None,
@@ -186,6 +248,7 @@ impl Default for StatusModel {
             accessibility_trusted: true,
             startup_error: None,
             settings: SettingsStatus::default(),
+            paused: false,
         }
     }
 }
@@ -220,9 +283,11 @@ impl StatusModel {
             }
             BridgeEvent::ModelLoaded {
                 name,
+                path,
                 vocabulary_supported,
             } => {
                 self.model = Some(name.clone());
+                self.model_path = Some(path.clone());
                 self.vocabulary_supported = *vocabulary_supported;
                 self.loading_model = None;
                 self.model_error = None;
@@ -234,6 +299,13 @@ impl StatusModel {
             BridgeEvent::StartupFailed { message } => self.startup_error = Some(message.clone()),
             BridgeEvent::AccessibilityTrusted(trusted) => self.accessibility_trusted = *trusted,
             BridgeEvent::Settings(status) => self.settings = status.clone(),
+            BridgeEvent::Paused(paused) => {
+                self.paused = *paused;
+                if *paused {
+                    self.handset = None;
+                    self.active_session = None;
+                }
+            }
         }
     }
 
@@ -244,6 +316,8 @@ impl StatusModel {
             || self.model_error.is_some()
         {
             StatusIcon::NeedsAttention
+        } else if self.paused {
+            StatusIcon::Paused
         } else if self.model.is_none() {
             StatusIcon::LoadingModel
         } else if self.active_session.is_some() {
@@ -255,57 +329,85 @@ impl StatusModel {
         }
     }
 
-    pub fn menu(&self) -> Vec<MenuEntry> {
+    /// The full Status Menu. Without `settings` (no settings store) only the
+    /// status rows and the fixed actions are shown.
+    pub fn menu(&self, settings: Option<MenuSettings>) -> Vec<MenuEntry> {
         let mut entries = Vec::new();
         if !self.accessibility_trusted {
-            entries.push(MenuEntry::Action {
-                title: "⚠ Ge behörighet för Hjälpmedel…".into(),
-                action: MenuAction::GrantAccessibility,
-            });
+            entries.push(MenuEntry::action(
+                "⚠ Ge behörighet för Hjälpmedel…",
+                MenuAction::GrantAccessibility,
+            ));
         }
         if let Some(err) = &self.startup_error {
-            entries.push(MenuEntry::Info(format!(
+            entries.push(MenuEntry::info(format!(
                 "⚠ Bridge kunde inte starta: {}",
                 one_line(err)
             )));
         }
         if let Some(err) = &self.model_error {
-            entries.push(MenuEntry::Info(format!(
+            entries.push(MenuEntry::info(format!(
                 "⚠ Kunde inte byta modell: {}",
                 one_line(err)
             )));
         }
         if let Some(err) = &self.settings.error {
-            entries.push(MenuEntry::Info(format!("⚠ config.toml: {}", one_line(err))));
+            entries.push(MenuEntry::info(format!("⚠ config.toml: {}", one_line(err))));
         }
         if !entries.is_empty() {
             entries.push(MenuEntry::Separator);
         }
 
-        entries.push(MenuEntry::Info(self.handset_row()));
-        entries.push(MenuEntry::Info(self.model_row()));
+        entries.push(MenuEntry::info(self.handset_row()));
+        entries.push(MenuEntry::info(self.model_row()));
         entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::Action {
-            title: "Visa logg…".into(),
-            action: MenuAction::ShowLog,
-        });
-        if self.settings.restart_required {
-            entries.push(MenuEntry::Info(
-                "Starta om för att tillämpa ändringar".into(),
+
+        if let Some(settings) = settings {
+            let cfg = settings.config;
+            entries.push(MenuEntry::submenu("Förstärkning", gain_menu(cfg)));
+            entries.push(MenuEntry::submenu("Känslighet", sensitivity_menu(cfg)));
+            entries.push(MenuEntry::submenu(
+                "Modell",
+                self.model_menu(settings.models),
+            ));
+            entries.push(MenuEntry::submenu("Språk", language_menu(cfg)));
+            entries.push(
+                MenuEntry::action(
+                    "Avslutande mellanslag",
+                    MenuAction::Set(Setting::TrailingSpace(!cfg.trailing_space)),
+                )
+                .checked(cfg.trailing_space),
+            );
+            entries.push(self.vocabulary_row(cfg));
+            entries.push(MenuEntry::Separator);
+            entries.push(
+                MenuEntry::action("Pausa diktering", MenuAction::SetPaused(!self.paused))
+                    .checked(self.paused),
+            );
+            entries.push(MenuEntry::Separator);
+            entries.push(MenuEntry::action(
+                "Kopiera auth-token",
+                MenuAction::CopyAuthToken,
+            ));
+            entries.push(MenuEntry::action(
+                "Öppna config.toml…",
+                MenuAction::OpenConfig,
             ));
         }
-        entries.push(MenuEntry::Action {
-            title: "Starta om Bridge".into(),
-            action: MenuAction::Restart,
-        });
-        entries.push(MenuEntry::Action {
-            title: "Avsluta PTT Bridge".into(),
-            action: MenuAction::Quit,
-        });
+
+        entries.push(MenuEntry::action("Visa logg…", MenuAction::ShowLog));
+        if self.settings.restart_required {
+            entries.push(MenuEntry::info("Starta om för att tillämpa ändringar"));
+        }
+        entries.push(MenuEntry::action("Starta om Bridge", MenuAction::Restart));
+        entries.push(MenuEntry::action("Avsluta PTT Bridge", MenuAction::Quit));
         entries
     }
 
     fn handset_row(&self) -> String {
+        if self.paused {
+            return "○ Diktering pausad".into();
+        }
         match self.handset {
             None => "○ Handset frånkopplad".into(),
             Some(peer) => {
@@ -332,6 +434,80 @@ impl StatusModel {
         }
         row
     }
+
+    fn model_menu(&self, models: &[ModelEntry]) -> Vec<MenuEntry> {
+        let mut entries = Vec::new();
+        let loading = self.loading_model.as_deref();
+        if let Some(name) = loading {
+            if !models.iter().any(|m| m.name == name) {
+                entries.push(MenuEntry::info(format!("Laddar {name}…")));
+            }
+        }
+        for model in models {
+            entries.push(if loading == Some(model.name.as_str()) {
+                MenuEntry::info(format!("Laddar {}…", model.name))
+            } else {
+                MenuEntry::action(&model.name, MenuAction::SwapModel(model.path.clone()))
+                    .checked(model.active)
+            });
+        }
+        if let Some(err) = &self.model_error {
+            entries.push(MenuEntry::info(format!("⚠ {}", one_line(err))));
+        }
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::action("Välj fil…", MenuAction::ChooseModelFile));
+        entries
+    }
+
+    fn vocabulary_row(&self, cfg: &Config) -> MenuEntry {
+        match (&self.model, self.vocabulary_supported) {
+            (Some(model), false) => MenuEntry::info(format!("Ordlista: stöds inte av {model}")),
+            _ => {
+                let n = cfg.vocabulary.len();
+                let terms = if n == 1 { "term" } else { "termer" };
+                MenuEntry::action(format!("Ordlista: {n} {terms}…"), MenuAction::OpenConfig)
+            }
+        }
+    }
+}
+
+fn gain_menu(cfg: &Config) -> Vec<MenuEntry> {
+    GAIN_CHOICES
+        .iter()
+        .map(|&(title, gain)| {
+            MenuEntry::action(title, MenuAction::Set(Setting::InputGain(gain)))
+                .checked(cfg.input_gain == gain)
+        })
+        .collect()
+}
+
+fn sensitivity_menu(cfg: &Config) -> Vec<MenuEntry> {
+    let is = |rms: f32| (cfg.min_rms - rms).abs() < 1e-6;
+    let mut entries: Vec<MenuEntry> = SENSITIVITY_CHOICES
+        .iter()
+        .map(|&(title, rms)| {
+            MenuEntry::action(title, MenuAction::Set(Setting::MinRms(rms))).checked(is(rms))
+        })
+        .collect();
+    if !SENSITIVITY_CHOICES.iter().any(|&(_, rms)| is(rms)) {
+        entries.push(MenuEntry::info(format!("Eget ({})", cfg.min_rms)).checked(true));
+    }
+    entries
+}
+
+fn language_menu(cfg: &Config) -> Vec<MenuEntry> {
+    let is = |lang: &str| cfg.language.eq_ignore_ascii_case(lang);
+    let mut entries: Vec<MenuEntry> = LANGUAGE_CHOICES
+        .iter()
+        .map(|&(title, lang)| {
+            MenuEntry::action(title, MenuAction::Set(Setting::Language(lang.into())))
+                .checked(is(lang))
+        })
+        .collect();
+    if !LANGUAGE_CHOICES.iter().any(|&(_, lang)| is(lang)) {
+        entries.push(MenuEntry::info(format!("Eget ({})", cfg.language)).checked(true));
+    }
+    entries
 }
 
 /// First line of `msg`, cut to [`MAX_MESSAGE_CHARS`] with an ellipsis.

@@ -233,6 +233,11 @@ impl SettingsStore {
         Ok((store, created))
     }
 
+    /// The `config.toml` this store owns.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn live(&self) -> LiveConfig {
         self.live.clone()
     }
