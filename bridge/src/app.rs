@@ -356,7 +356,7 @@ fn on_action(action: MenuAction) {
         MenuAction::OpenLoginItemsSettings => open_login_items_settings(),
         MenuAction::CopyAuthToken => {
             // The token the running listener accepts; a changed token on disk
-            // only applies after "Starta om Bridge" (see the restart hint).
+            // only applies after "Restart Bridge" (see the restart hint).
             if let Some(store) = ui_store() {
                 copy_to_pasteboard(&store.current().auth_token);
             }
@@ -552,11 +552,11 @@ fn icon_image(icon: StatusIcon) -> (&'static [u8], &'static str) {
         };
     }
     match icon {
-        StatusIcon::Ready => (png!("ready"), "PTT Bridge: redo"),
-        StatusIcon::Session => (png!("session"), "PTT Bridge: diktering pågår"),
-        StatusIcon::LoadingModel => (png!("loading"), "PTT Bridge: laddar modell"),
-        StatusIcon::Paused => (png!("paused"), "PTT Bridge: diktering pausad"),
-        StatusIcon::NeedsAttention => (png!("attention"), "PTT Bridge: åtgärd krävs"),
+        StatusIcon::Ready => (png!("ready"), "PTT Bridge: ready"),
+        StatusIcon::Session => (png!("session"), "PTT Bridge: dictating"),
+        StatusIcon::LoadingModel => (png!("loading"), "PTT Bridge: loading model"),
+        StatusIcon::Paused => (png!("paused"), "PTT Bridge: dictation paused"),
+        StatusIcon::NeedsAttention => (png!("attention"), "PTT Bridge: needs attention"),
     }
 }
 

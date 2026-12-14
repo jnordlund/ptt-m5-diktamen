@@ -215,7 +215,7 @@ pub struct MenuSettings<'a> {
 const MAX_MESSAGE_CHARS: usize = 80;
 
 const GAIN_CHOICES: [(&str, InputGain); 5] = [
-    ("Av", InputGain::Off),
+    ("Off", InputGain::Off),
     ("+6 dB", InputGain::Plus6Db),
     ("+12 dB", InputGain::Plus12Db),
     ("+18 dB", InputGain::Plus18Db),
@@ -223,9 +223,9 @@ const GAIN_CHOICES: [(&str, InputGain); 5] = [
 ];
 
 /// Silence Gate presets (`spec.md` §8–9).
-const SENSITIVITY_CHOICES: [(&str, f32); 3] = [("Låg", 0.06), ("Normal", 0.04), ("Hög", 0.035)];
+const SENSITIVITY_CHOICES: [(&str, f32); 3] = [("Low", 0.06), ("Normal", 0.04), ("High", 0.035)];
 
-const LANGUAGE_CHOICES: [(&str, &str); 2] = [("Svenska", "sv"), ("Automatiskt", AUTO_LANGUAGE)];
+const LANGUAGE_CHOICES: [(&str, &str); 2] = [("Swedish", "sv"), ("Auto-Detect", AUTO_LANGUAGE)];
 
 /// What the Status Menu shows, folded from [`BridgeEvent`]s.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,25 +362,25 @@ impl StatusModel {
         let mut entries = Vec::new();
         if !self.accessibility_trusted {
             entries.push(MenuEntry::action(
-                "⚠ Ge behörighet för Hjälpmedel…",
+                "⚠ Grant Accessibility Access…",
                 MenuAction::GrantAccessibility,
             ));
         }
         if let Some(err) = &self.startup_error {
             entries.push(MenuEntry::info(format!(
-                "⚠ Bridge kunde inte starta: {}",
+                "⚠ Bridge could not start: {}",
                 one_line(err)
             )));
         }
         if let Some(err) = &self.model_error {
             entries.push(MenuEntry::info(format!(
-                "⚠ Kunde inte byta modell: {}",
+                "⚠ Could not switch model: {}",
                 one_line(err)
             )));
         }
         if let Some(err) = &self.resume_error {
             entries.push(MenuEntry::info(format!(
-                "⚠ Kunde inte återuppta diktering: {}",
+                "⚠ Could not resume dictation: {}",
                 one_line(err)
             )));
         }
@@ -397,16 +397,16 @@ impl StatusModel {
 
         if let Some(settings) = settings {
             let cfg = settings.config;
-            entries.push(MenuEntry::submenu("Förstärkning", gain_menu(cfg)));
-            entries.push(MenuEntry::submenu("Känslighet", sensitivity_menu(cfg)));
+            entries.push(MenuEntry::submenu("Input Gain", gain_menu(cfg)));
+            entries.push(MenuEntry::submenu("Sensitivity", sensitivity_menu(cfg)));
             entries.push(MenuEntry::submenu(
-                "Modell",
+                "Model",
                 self.model_menu(settings.models),
             ));
-            entries.push(MenuEntry::submenu("Språk", language_menu(cfg)));
+            entries.push(MenuEntry::submenu("Language", language_menu(cfg)));
             entries.push(
                 MenuEntry::action(
-                    "Avslutande mellanslag",
+                    "Trailing Space",
                     MenuAction::Set(Setting::TrailingSpace(!cfg.trailing_space)),
                 )
                 .checked(cfg.trailing_space),
@@ -414,7 +414,7 @@ impl StatusModel {
             entries.push(self.vocabulary_row(cfg));
             entries.push(MenuEntry::Separator);
             entries.push(
-                MenuEntry::action("Pausa diktering", MenuAction::SetPaused(!self.paused))
+                MenuEntry::action("Pause Dictation", MenuAction::SetPaused(!self.paused))
                     .checked(self.paused),
             );
         }
@@ -426,34 +426,34 @@ impl StatusModel {
         }
         if settings.is_some() {
             entries.push(MenuEntry::action(
-                "Kopiera auth-token",
+                "Copy Auth Token",
                 MenuAction::CopyAuthToken,
             ));
             entries.push(MenuEntry::action(
-                "Öppna config.toml…",
+                "Open config.toml…",
                 MenuAction::OpenConfig,
             ));
         }
 
-        entries.push(MenuEntry::action("Visa logg…", MenuAction::ShowLog));
+        entries.push(MenuEntry::action("Show Log…", MenuAction::ShowLog));
         if self.settings.restart_required {
-            entries.push(MenuEntry::info("Starta om för att tillämpa ändringar"));
+            entries.push(MenuEntry::info("Restart to apply changes"));
         }
-        entries.push(MenuEntry::action("Starta om Bridge", MenuAction::Restart));
-        entries.push(MenuEntry::action("Avsluta PTT Bridge", MenuAction::Quit));
+        entries.push(MenuEntry::action("Restart Bridge", MenuAction::Restart));
+        entries.push(MenuEntry::action("Quit PTT Bridge", MenuAction::Quit));
         entries
     }
 
     fn handset_row(&self) -> String {
         if self.paused {
-            return "○ Diktering pausad".into();
+            return "○ Dictation paused".into();
         }
         match self.handset {
-            None => "○ Handset frånkopplad".into(),
+            None => "○ Handset disconnected".into(),
             Some(peer) => {
-                let mut row = format!("● Handset ansluten · {}", peer.ip());
+                let mut row = format!("● Handset connected · {}", peer.ip());
                 if let Some(pct) = self.battery_pct {
-                    row.push_str(&format!(" · 🔋 {pct} %"));
+                    row.push_str(&format!(" · 🔋 {pct}%"));
                 }
                 row
             }
@@ -463,20 +463,20 @@ impl StatusModel {
     fn model_row(&self) -> String {
         let mut row = match (&self.model, &self.startup_error) {
             (Some(name), _) => match self.last_latency_ms {
-                Some(ms) => format!("Modell: {name} · senast {ms} ms"),
-                None => format!("Modell: {name}"),
+                Some(ms) => format!("Model: {name} · last {ms} ms"),
+                None => format!("Model: {name}"),
             },
-            (None, None) => "Modell: laddar…".into(),
-            (None, Some(_)) => "Modell: ej laddad".into(),
+            (None, None) => "Model: loading…".into(),
+            (None, Some(_)) => "Model: not loaded".into(),
         };
         if let (Some(_), Some((next, _))) = (&self.model, &self.loading_model) {
-            row.push_str(&format!(" · laddar {next}…"));
+            row.push_str(&format!(" · loading {next}…"));
         }
         row
     }
 
     fn model_menu(&self, models: &[ModelEntry]) -> Vec<MenuEntry> {
-        let loading_row = |name: &str| MenuEntry::info(format!("Laddar {name}…"));
+        let loading_row = |name: &str| MenuEntry::info(format!("Loading {name}…"));
         let mut entries = Vec::new();
         let loading = self.loading_model.as_ref();
         if let Some((name, path)) = loading {
@@ -496,17 +496,22 @@ impl StatusModel {
             entries.push(MenuEntry::info(format!("⚠ {}", one_line(err))));
         }
         entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::action("Välj fil…", MenuAction::ChooseModelFile));
+        entries.push(MenuEntry::action(
+            "Choose File…",
+            MenuAction::ChooseModelFile,
+        ));
         entries
     }
 
     fn vocabulary_row(&self, cfg: &Config) -> MenuEntry {
         match (&self.model, self.vocabulary_supported) {
-            (Some(model), false) => MenuEntry::info(format!("Ordlista: stöds inte av {model}")),
+            (Some(model), false) => {
+                MenuEntry::info(format!("Vocabulary: not supported by {model}"))
+            }
             _ => {
                 let n = cfg.vocabulary.len();
-                let terms = if n == 1 { "term" } else { "termer" };
-                MenuEntry::action(format!("Ordlista: {n} {terms}…"), MenuAction::OpenConfig)
+                let terms = if n == 1 { "term" } else { "terms" };
+                MenuEntry::action(format!("Vocabulary: {n} {terms}…"), MenuAction::OpenConfig)
             }
         }
     }
@@ -539,7 +544,7 @@ fn language_menu(cfg: &Config) -> Vec<MenuEntry> {
     )
 }
 
-/// Radio items for `choices`, plus a checked, disabled "Eget (x)" row when the
+/// Radio items for `choices`, plus a checked, disabled "Custom (x)" row when the
 /// file holds a value that none of them matches.
 fn choice_menu<T: Copy>(
     choices: &[(&str, T)],
@@ -554,7 +559,7 @@ fn choice_menu<T: Copy>(
         })
         .collect();
     if !choices.iter().any(|&(_, value)| is_current(value)) {
-        entries.push(MenuEntry::info(format!("Eget ({current})")).checked(true));
+        entries.push(MenuEntry::info(format!("Custom ({current})")).checked(true));
     }
     entries
 }
@@ -573,14 +578,13 @@ fn one_line(msg: &str) -> String {
 fn login_item_row(login_item: LoginItem) -> MenuEntry {
     match login_item {
         LoginItem::Enabled => {
-            MenuEntry::action("Starta vid inloggning", MenuAction::SetLaunchAtLogin(false))
-                .checked(true)
+            MenuEntry::action("Open at Login", MenuAction::SetLaunchAtLogin(false)).checked(true)
         }
         LoginItem::Disabled => {
-            MenuEntry::action("Starta vid inloggning", MenuAction::SetLaunchAtLogin(true))
+            MenuEntry::action("Open at Login", MenuAction::SetLaunchAtLogin(true))
         }
         LoginItem::RequiresApproval => MenuEntry::action(
-            "Starta vid inloggning: godkänn i Systeminställningar…",
+            "Open at Login: Approve in System Settings…",
             MenuAction::OpenLoginItemsSettings,
         ),
     }
