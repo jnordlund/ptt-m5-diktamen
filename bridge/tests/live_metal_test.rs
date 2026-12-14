@@ -40,8 +40,8 @@ fn synthesize_swedish_pcm_16k(phrase: &str) -> Vec<u8> {
         .windows(4)
         .position(|w| w == b"data")
         .expect("WAV missing data chunk");
-    let data_len = u32::from_le_bytes([wav[pos + 4], wav[pos + 5], wav[pos + 6], wav[pos + 7]])
-        as usize;
+    let data_len =
+        u32::from_le_bytes([wav[pos + 4], wav[pos + 5], wav[pos + 6], wav[pos + 7]]) as usize;
     let start = pos + 8;
     wav[start..start + data_len].to_vec()
 }

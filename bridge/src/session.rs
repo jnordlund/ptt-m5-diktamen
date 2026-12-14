@@ -113,7 +113,7 @@ fn process_dictation_session(
     }
 
     let started = Instant::now();
-    match transcriber.transcribe(&pcm_f32) {
+    match transcriber.transcribe(&pcm_f32, config.language_hint()) {
         Ok(raw_text) => {
             let text = raw_text.trim().to_string();
             if text.is_empty() {

@@ -180,8 +180,10 @@ mod platform {
         let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
             .map_err(|_| PasteError::Failed("failed to create CGEventSource".into()))?;
 
-        let key_down = CGEvent::new_keyboard_event(source.clone(), keycode, true)
-            .map_err(|_| PasteError::Failed(format!("failed to create {label} key-down CGEvent")))?;
+        let key_down =
+            CGEvent::new_keyboard_event(source.clone(), keycode, true).map_err(|_| {
+                PasteError::Failed(format!("failed to create {label} key-down CGEvent"))
+            })?;
         key_down.set_flags(flags);
         key_down.post(CGEventTapLocation::HID);
 
@@ -235,13 +237,18 @@ mod platform {
                 restore_pasteboard(&pb, &original);
 
                 let mut observed = String::new();
-                paste_with_action(&pb, "Transkriberad svenska.", Duration::from_millis(10), || {
-                    observed = pb
-                        .stringForType(unsafe { NSPasteboardTypeString })
-                        .map(|s| s.to_string())
-                        .unwrap_or_default();
-                    Ok(())
-                })
+                paste_with_action(
+                    &pb,
+                    "Transkriberad svenska.",
+                    Duration::from_millis(10),
+                    || {
+                        observed = pb
+                            .stringForType(unsafe { NSPasteboardTypeString })
+                            .map(|s| s.to_string())
+                            .unwrap_or_default();
+                        Ok(())
+                    },
+                )
                 .expect("paste cycle should succeed");
 
                 let restored = snapshot_pasteboard(&pb);

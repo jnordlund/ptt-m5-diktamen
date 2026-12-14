@@ -145,7 +145,10 @@ fn startup_failure_and_config_errors_are_shown_as_short_single_lines() {
         message: "failed to load model /x.gguf: not found".into(),
     });
     m.apply(&BridgeEvent::Settings(SettingsStatus {
-        error: Some(format!("invalid TOML configuration: {}\nsecond line", "x".repeat(200))),
+        error: Some(format!(
+            "invalid TOML configuration: {}\nsecond line",
+            "x".repeat(200)
+        )),
         restart_required: false,
     }));
     assert_eq!(m.icon(), StatusIcon::NeedsAttention);

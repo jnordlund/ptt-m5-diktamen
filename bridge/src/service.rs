@@ -6,7 +6,6 @@ use crate::settings::SettingsStore;
 use crate::status::{BridgeEvent, EventSink};
 use crate::transcriber::{PianissimoTranscriber, Transcriber};
 use crate::ws::{Bridge, BridgeHandle};
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -21,7 +20,6 @@ pub const ACCESSIBILITY_POLL: Duration = Duration::from_secs(5);
 pub struct RunningBridge {
     handle: BridgeHandle,
     mdns: MdnsAdvertiser,
-    local_addr: SocketAddr,
 }
 
 impl RunningBridge {
@@ -51,15 +49,7 @@ impl RunningBridge {
 
         let mdns = MdnsAdvertiser::start(local_addr.port())?;
         let handle = bridge.spawn();
-        Ok(Self {
-            handle,
-            mdns,
-            local_addr,
-        })
-    }
-
-    pub fn local_addr(&self) -> SocketAddr {
-        self.local_addr
+        Ok(Self { handle, mdns })
     }
 
     /// Withdraw mDNS first so the Handset stops finding us, then close the listener.
@@ -70,9 +60,8 @@ impl RunningBridge {
 }
 
 /// Log an actionable warning when Accessibility is missing (Cmd+V would be blocked).
-pub fn warn_if_accessibility_missing() -> bool {
-    let trusted = is_accessibility_trusted();
-    if !trusted {
+pub fn warn_if_accessibility_missing() {
+    if !is_accessibility_trusted() {
         let exe = std::env::current_exe()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| "ptt-bridge".to_string());
@@ -82,7 +71,6 @@ pub fn warn_if_accessibility_missing() -> bool {
              System Settings -> Privacy & Security -> Accessibility."
         );
     }
-    trusted
 }
 
 /// Publish the Accessibility state now and whenever it changes.
@@ -92,7 +80,10 @@ pub async fn watch_accessibility(sink: EventSink) {
         let trusted = is_accessibility_trusted();
         if last != Some(trusted) {
             if last.is_some() {
-                info!("macOS Accessibility permission is now {}", if trusted { "granted" } else { "revoked" });
+                info!(
+                    "macOS Accessibility permission is now {}",
+                    if trusted { "granted" } else { "revoked" }
+                );
             }
             sink.emit(BridgeEvent::AccessibilityTrusted(trusted));
             last = Some(trusted);

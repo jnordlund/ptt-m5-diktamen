@@ -23,6 +23,9 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tracing::{error, info, warn};
 
+/// Quit must finish within 2 s (#24): cap the Bridge shutdown, then the runtime.
+const BRIDGE_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1200);
+
 const ACCESSIBILITY_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
@@ -84,7 +87,8 @@ pub fn run(store: Result<Arc<SettingsStore>, String>, log_path: PathBuf) {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
-    let status_item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+    let status_item =
+        NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     let menu = NSMenu::new(mtm);
     menu.setAutoenablesItems(false);
     status_item.setMenu(Some(&menu));
@@ -134,7 +138,7 @@ fn runtime_main(store: Arc<SettingsStore>, mut exit_rx: watch::Receiver<Option<E
             post_event(BridgeEvent::StartupFailed {
                 message: err.to_string(),
             });
-            post_finished(None);
+            post_finished(Exit::Quit);
             return;
         }
     };
@@ -155,53 +159,57 @@ fn runtime_main(store: Arc<SettingsStore>, mut exit_rx: watch::Receiver<Option<E
         warn_if_accessibility_missing();
         tokio::spawn(watch_accessibility(sink.clone()));
 
-        let requested = async {
-            loop {
-                if let Some(exit) = *exit_rx.borrow_and_update() {
-                    return Some(exit);
-                }
-                if exit_rx.changed().await.is_err() {
-                    return None;
-                }
+        // Resolves once: the menu asked to quit/restart, or SIGTERM/Ctrl-C arrived.
+        let exit_requested = async {
+            tokio::select! {
+                exit = wait_for_exit_request(&mut exit_rx) => exit,
+                _ = shutdown_signal() => Exit::Quit,
             }
         };
-        tokio::pin!(requested);
+        tokio::pin!(exit_requested);
 
         let bridge = tokio::select! {
             started = RunningBridge::start(&store, Some(events_tx)) => started,
-            exit = &mut requested => return exit,
-            _ = shutdown_signal() => return Some(Exit::Quit),
+            exit = &mut exit_requested => return exit,
         };
+        if let Err(err) = &bridge {
+            error!("Bridge failed to start: {err}");
+            sink.emit(BridgeEvent::StartupFailed {
+                message: err.to_string(),
+            });
+        }
 
-        let exit = match bridge {
-            Ok(bridge) => {
-                let exit = tokio::select! {
-                    exit = &mut requested => exit,
-                    _ = shutdown_signal() => Some(Exit::Quit),
-                };
-                info!("Shutting down Bridge...");
-                bridge.shutdown().await;
-                exit
+        let exit = (&mut exit_requested).await;
+        if let Ok(bridge) = bridge {
+            info!("Shutting down Bridge...");
+            // A Dictation Session still transcribing must not hold up Quit.
+            if tokio::time::timeout(BRIDGE_SHUTDOWN_TIMEOUT, bridge.shutdown())
+                .await
+                .is_err()
+            {
+                warn!("Bridge did not stop within {BRIDGE_SHUTDOWN_TIMEOUT:?}; exiting anyway");
             }
-            Err(err) => {
-                error!("Bridge failed to start: {err}");
-                sink.emit(BridgeEvent::StartupFailed {
-                    message: err.to_string(),
-                });
-                tokio::select! {
-                    exit = &mut requested => exit,
-                    _ = shutdown_signal() => Some(Exit::Quit),
-                }
-            }
-        };
+        }
         // Let the forwarder drain the last events before the runtime stops.
         tokio::time::sleep(Duration::from_millis(50)).await;
         exit
     });
 
     // A model load still running on a blocking thread must not hold up Quit.
-    runtime.shutdown_timeout(Duration::from_millis(500));
+    runtime.shutdown_timeout(Duration::from_millis(300));
     post_finished(exit);
+}
+
+async fn wait_for_exit_request(exit_rx: &mut watch::Receiver<Option<Exit>>) -> Exit {
+    loop {
+        if let Some(exit) = *exit_rx.borrow_and_update() {
+            return exit;
+        }
+        if exit_rx.changed().await.is_err() {
+            // The UI is gone; nothing left to wait for.
+            return Exit::Quit;
+        }
+    }
 }
 
 fn post_event(event: BridgeEvent) {
@@ -219,14 +227,14 @@ fn post_event(event: BridgeEvent) {
     });
 }
 
-fn post_finished(exit: Option<Exit>) {
+fn post_finished(exit: Exit) {
     DispatchQueue::main().exec_async(move || {
         UI.with(|ui| {
             if let Some(ui) = ui.borrow_mut().as_mut() {
                 ui.runtime_done = true;
             }
         });
-        finish(exit.unwrap_or(Exit::Quit));
+        finish(exit);
     });
 }
 
@@ -340,15 +348,15 @@ fn icon_symbol(icon: StatusIcon) -> (&'static str, &'static str) {
         StatusIcon::Ready => ("waveform", "PTT Bridge: redo"),
         StatusIcon::Session => ("waveform.badge.mic", "PTT Bridge: diktering pågår"),
         StatusIcon::LoadingModel => ("hourglass", "PTT Bridge: laddar modell"),
-        StatusIcon::NeedsAttention => (
-            "exclamationmark.triangle",
-            "PTT Bridge: åtgärd krävs",
-        ),
+        StatusIcon::NeedsAttention => ("exclamationmark.triangle", "PTT Bridge: åtgärd krävs"),
     }
 }
 
 fn open(args: &[&str]) {
-    if let Err(err) = std::process::Command::new("/usr/bin/open").args(args).spawn() {
+    if let Err(err) = std::process::Command::new("/usr/bin/open")
+        .args(args)
+        .spawn()
+    {
         warn!("failed to run open {args:?}: {err}");
     }
 }
@@ -380,9 +388,8 @@ fn relaunch() {
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
-    fn AXIsProcessTrustedWithOptions(
-        options: core_foundation::dictionary::CFDictionaryRef,
-    ) -> bool;
+    fn AXIsProcessTrustedWithOptions(options: core_foundation::dictionary::CFDictionaryRef)
+        -> bool;
 }
 
 /// Show macOS's "grant Accessibility" prompt for this executable.

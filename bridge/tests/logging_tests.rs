@@ -16,7 +16,10 @@ fn appends_to_existing_log_and_rotates_to_single_backup_past_limit() {
     assert!(!backup.exists());
 
     w.write_all(b"bbbbbbbbb\n").unwrap(); // would exceed 20 -> rotate first
-    assert_eq!(std::fs::read_to_string(&backup).unwrap(), "old\naaaaaaaaa\n");
+    assert_eq!(
+        std::fs::read_to_string(&backup).unwrap(),
+        "old\naaaaaaaaa\n"
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "bbbbbbbbb\n");
 
     let mut other = log.clone();
