@@ -145,11 +145,11 @@ impl RunningBridge {
     }
 }
 
-/// Loads `transcribe-cpp` models, warming up with the current language hint.
+/// Loads `transcribe-cpp` models, warming up with the configured language.
 fn local_model_loader(config: LiveConfig) -> ModelLoader {
     Arc::new(move |path: &Path| {
         let cfg = config.get();
-        let transcriber = LocalTranscriber::load_and_warmup(path, cfg.language_hint())?;
+        let transcriber = LocalTranscriber::load_and_warmup(path, &cfg.language)?;
         Ok(Arc::new(transcriber) as Arc<dyn Transcriber>)
     })
 }

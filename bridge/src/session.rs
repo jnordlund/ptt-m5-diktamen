@@ -5,7 +5,9 @@ use crate::paster::Paster;
 use crate::protocol::{BridgeMessage, EmptyReason, ErrorCode, EXPECTED_SAMPLE_RATE};
 use crate::settings::LiveConfig;
 use crate::status::{BridgeEvent, EventSink, SessionOutcome};
-use crate::transcriber::{compute_rms, pcm_i16_le_to_f32, TranscribeOptions, Transcriber};
+use crate::transcriber::{
+    compute_rms, language_hint, pcm_i16_le_to_f32, TranscribeOptions, Transcriber,
+};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -120,7 +122,7 @@ fn process_dictation_session(
 
     let started = Instant::now();
     let options = TranscribeOptions {
-        language: config.language_hint(),
+        language: language_hint(&config.language, transcriber.language_support()),
         // Models without vocabulary support would only log warnings about it.
         vocabulary: if transcriber.supports_vocabulary() {
             &config.vocabulary

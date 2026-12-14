@@ -1,3 +1,4 @@
+use crate::config::AUTO_LANGUAGE;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -22,11 +23,47 @@ pub struct TranscribeOptions<'a> {
     pub vocabulary: &'a [String],
 }
 
+/// The languages a **Model** reports it can transcribe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanguageSupport {
+    /// ISO codes such as `"sv"`, as the model reports them.
+    pub languages: Vec<String>,
+    /// Whether the model can detect the spoken language itself (`auto`).
+    pub detects_language: bool,
+}
+
+impl LanguageSupport {
+    pub fn supports(&self, code: &str) -> bool {
+        self.languages.iter().any(|l| l.eq_ignore_ascii_case(code))
+    }
+}
+
+/// The language hint to pass for the configured `language`: `None` for
+/// `auto`, and `None` for a language the model does not support, so it falls
+/// back to its own default instead of failing. A model that does not report
+/// its languages (`support` is `None`) gets the configured language as is.
+pub fn language_hint<'a>(
+    configured: &'a str,
+    support: Option<&LanguageSupport>,
+) -> Option<&'a str> {
+    if configured.eq_ignore_ascii_case(AUTO_LANGUAGE) {
+        return None;
+    }
+    match support {
+        Some(support) if !support.supports(configured) => None,
+        _ => Some(configured),
+    }
+}
+
 pub trait Transcriber: Send + Sync {
     fn model_name(&self) -> &str;
     /// Whether the model accepts [`TranscribeOptions::vocabulary`].
     fn supports_vocabulary(&self) -> bool {
         false
+    }
+    /// The model's languages, or `None` when it does not report them.
+    fn language_support(&self) -> Option<&LanguageSupport> {
+        None
     }
     fn transcribe(
         &self,
@@ -47,13 +84,15 @@ pub fn model_name_of(path: &Path) -> String {
 pub struct LocalTranscriber {
     model_name: String,
     supports_vocabulary: bool,
+    language_support: Option<LanguageSupport>,
     _model: Model,
     session: Mutex<Session>,
 }
 
 impl LocalTranscriber {
-    /// Load `path` and warm it up with 0.5 s of silence.
-    pub fn load_and_warmup(path: &Path, language: Option<&str>) -> Result<Self, TranscribeError> {
+    /// Load `path` and warm it up with 0.5 s of silence, using the configured
+    /// `language` if the model supports it (see [`language_hint`]).
+    pub fn load_and_warmup(path: &Path, language: &str) -> Result<Self, TranscribeError> {
         let load_err = |err: transcribe_cpp::Error| TranscribeError::Load {
             path: path.display().to_string(),
             message: err.to_string(),
@@ -64,19 +103,40 @@ impl LocalTranscriber {
         let model = Model::load(path).map_err(load_err)?;
         let mut session = model.session().map_err(load_err)?;
         let supports_vocabulary = model.supports(Feature::Vocabulary);
+        let language_support = model
+            .capabilities()
+            .ok()
+            .filter(|caps| !caps.languages.is_empty())
+            .map(|caps| LanguageSupport {
+                languages: caps.languages,
+                detects_language: caps.supports_language_detect,
+            });
         info!(
-            "Loaded {model_name} in {} ms (vocabulary {})",
+            "Loaded {model_name} in {} ms (vocabulary {}, {})",
             t0.elapsed().as_millis(),
             if supports_vocabulary {
                 "supported"
             } else {
                 "not supported"
+            },
+            match &language_support {
+                Some(s) => format!(
+                    "{} language{}{}",
+                    s.languages.len(),
+                    if s.languages.len() == 1 { "" } else { "s" },
+                    if s.detects_language {
+                        ", detects language"
+                    } else {
+                        ""
+                    }
+                ),
+                None => "languages not reported".to_string(),
             }
         );
 
         let warmup_pcm = vec![0.0f32; 8_000]; // 0.5 s @ 16 kHz
         let opts = RunOptions {
-            language: language.map(str::to_string),
+            language: language_hint(language, language_support.as_ref()).map(str::to_string),
             ..Default::default()
         };
         let t1 = Instant::now();
@@ -91,6 +151,7 @@ impl LocalTranscriber {
         Ok(Self {
             model_name,
             supports_vocabulary,
+            language_support,
             _model: model,
             session: Mutex::new(session),
         })
@@ -104,6 +165,10 @@ impl Transcriber for LocalTranscriber {
 
     fn supports_vocabulary(&self) -> bool {
         self.supports_vocabulary
+    }
+
+    fn language_support(&self) -> Option<&LanguageSupport> {
+        self.language_support.as_ref()
     }
 
     fn transcribe(

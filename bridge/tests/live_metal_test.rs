@@ -59,7 +59,7 @@ auth_token = "live-test-token"
     .expect("valid config");
 
     let transcriber = Arc::new(
-        LocalTranscriber::load_and_warmup(&cfg.model_path, cfg.language_hint())
+        LocalTranscriber::load_and_warmup(&cfg.model_path, &cfg.language)
             .expect("load Pianissimo on Metal"),
     );
     let bridge = Bridge::bind(cfg, transcriber, Arc::new(NoopPaster))

@@ -1,10 +1,11 @@
 //! Status events the Bridge runtime publishes for the Status Menu.
 
 use crate::config::{Config, InputGain, AUTO_LANGUAGE};
+use crate::languages::language_name;
 use crate::model::ModelEntry;
 use crate::protocol::{BridgeMessage, EmptyReason, ErrorCode};
 use crate::settings::{Setting, SettingsStatus};
-use crate::transcriber::Transcriber;
+use crate::transcriber::{LanguageSupport, Transcriber};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
@@ -38,6 +39,8 @@ pub enum BridgeEvent {
         name: String,
         path: PathBuf,
         vocabulary_supported: bool,
+        /// `None` when the model does not report its languages.
+        languages: Option<LanguageSupport>,
     },
     /// A model swap failed; the previous model keeps serving.
     ModelLoadFailed {
@@ -66,6 +69,7 @@ impl BridgeEvent {
             name: transcriber.model_name().to_string(),
             path: path.to_path_buf(),
             vocabulary_supported: transcriber.supports_vocabulary(),
+            languages: transcriber.language_support().cloned(),
         }
     }
 }
@@ -225,7 +229,11 @@ const GAIN_CHOICES: [(&str, InputGain); 5] = [
 /// Silence Gate presets (`spec.md` §8–9).
 const SENSITIVITY_CHOICES: [(&str, f32); 3] = [("Low", 0.06), ("Normal", 0.04), ("High", 0.035)];
 
+/// The Language submenu while the serving model's languages are unknown.
 const LANGUAGE_CHOICES: [(&str, &str); 2] = [("Swedish", "sv"), ("Auto-Detect", AUTO_LANGUAGE)];
+/// Languages listed at the top of the Language submenu when the model has them;
+/// the rest go under "More Languages".
+const TOP_LANGUAGES: [&str; 2] = ["sv", "en"];
 
 /// What the Status Menu shows, folded from [`BridgeEvent`]s.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +245,8 @@ pub struct StatusModel {
     pub model_path: Option<PathBuf>,
     /// Whether the serving model accepts `vocabulary`.
     pub vocabulary_supported: bool,
+    /// The serving model's languages; `None` until known.
+    pub model_languages: Option<LanguageSupport>,
     /// The name and file of a model being loaded (hot-swap).
     pub loading_model: Option<(String, PathBuf)>,
     /// The last failed model swap, until the next load attempt.
@@ -261,6 +271,7 @@ impl Default for StatusModel {
             model: None,
             model_path: None,
             vocabulary_supported: false,
+            model_languages: None,
             loading_model: None,
             model_error: None,
             last_latency_ms: None,
@@ -309,10 +320,12 @@ impl StatusModel {
                 name,
                 path,
                 vocabulary_supported,
+                languages,
             } => {
                 self.model = Some(name.clone());
                 self.model_path = Some(path.clone());
                 self.vocabulary_supported = *vocabulary_supported;
+                self.model_languages = languages.clone();
                 self.loading_model = None;
                 self.model_error = None;
             }
@@ -403,7 +416,7 @@ impl StatusModel {
                 "Model",
                 self.model_menu(settings.models),
             ));
-            entries.push(MenuEntry::submenu("Language", language_menu(cfg)));
+            entries.push(MenuEntry::submenu("Language", self.language_menu(cfg)));
             entries.push(
                 MenuEntry::action(
                     "Trailing Space",
@@ -503,6 +516,69 @@ impl StatusModel {
         entries
     }
 
+    /// The serving model's languages: Swedish and English first, then
+    /// Auto-Detect if the model detects languages, then the rest under "More
+    /// Languages". A configured language the model lacks shows as a checked,
+    /// disabled "(not supported by …)" row.
+    fn language_menu(&self, cfg: &Config) -> Vec<MenuEntry> {
+        let Some(support) = &self.model_languages else {
+            return choice_menu(
+                &LANGUAGE_CHOICES,
+                |lang| cfg.language.eq_ignore_ascii_case(lang),
+                |lang| Setting::Language(lang.into()),
+                &cfg.language,
+            );
+        };
+        let is_current = |code: &str| cfg.language.eq_ignore_ascii_case(code);
+        let choice = |code: &str, title: &str| {
+            MenuEntry::action(title, MenuAction::Set(Setting::Language(code.into())))
+                .checked(is_current(code))
+        };
+
+        let mut entries: Vec<MenuEntry> = TOP_LANGUAGES
+            .iter()
+            .filter(|code| support.supports(code))
+            .map(|code| choice(code, language_name(code).unwrap_or(code)))
+            .collect();
+        if support.detects_language {
+            entries.push(choice(AUTO_LANGUAGE, "Auto-Detect"));
+        }
+
+        let auto = is_current(AUTO_LANGUAGE);
+        if (auto && !support.detects_language) || (!auto && !support.supports(&cfg.language)) {
+            let title = if auto {
+                "Auto-Detect"
+            } else {
+                language_name(&cfg.language).unwrap_or(&cfg.language)
+            };
+            let model = self.model.as_deref().unwrap_or("this model");
+            entries
+                .push(MenuEntry::info(format!("{title} (not supported by {model})")).checked(true));
+        }
+
+        let mut more: Vec<(&str, &str)> = support
+            .languages
+            .iter()
+            .filter(|code| {
+                !TOP_LANGUAGES
+                    .iter()
+                    .any(|top| top.eq_ignore_ascii_case(code))
+            })
+            .map(|code| (code.as_str(), language_name(code).unwrap_or(code)))
+            .collect();
+        more.sort_by_key(|&(_, name)| name.to_lowercase());
+        if !more.is_empty() {
+            entries.push(MenuEntry::Separator);
+            entries.push(MenuEntry::submenu(
+                "More Languages",
+                more.into_iter()
+                    .map(|(code, name)| choice(code, name))
+                    .collect(),
+            ));
+        }
+        entries
+    }
+
     fn vocabulary_row(&self, cfg: &Config) -> MenuEntry {
         match (&self.model, self.vocabulary_supported) {
             (Some(model), false) => {
@@ -532,15 +608,6 @@ fn sensitivity_menu(cfg: &Config) -> Vec<MenuEntry> {
         |rms| (cfg.min_rms - rms).abs() < 1e-6,
         Setting::MinRms,
         &cfg.min_rms.to_string(),
-    )
-}
-
-fn language_menu(cfg: &Config) -> Vec<MenuEntry> {
-    choice_menu(
-        &LANGUAGE_CHOICES,
-        |lang| cfg.language.eq_ignore_ascii_case(lang),
-        |lang| Setting::Language(lang.into()),
-        &cfg.language,
     )
 }
 
