@@ -10,6 +10,23 @@ namespace ptt {
 namespace {
 
 constexpr uint8_t kAudioCore = 1;
+constexpr uint8_t kEs8311Address = 0x18;
+
+// M5Unified's StickS3 speaker-off callback only drops the PA enable, leaving the ES8311
+// analog block, DAC and headphone driver powered between Chirps. Power the codec fully
+// down (same end state as M5Unified's mic-off sequence); speaker/mic begin re-enable it.
+void power_down_es8311() {
+    static constexpr uint8_t kSequence[][2] = {
+        {0x12, 0x02}, // DAC power down
+        {0x13, 0x00}, // headphone driver off
+        {0x0D, 0xFC}, // analog circuitry power down
+        {0x0E, 0x6A}, // PGA / ADC modulator off
+        {0x00, 0x00}, // CSM power down
+    };
+    for (const auto& reg : kSequence) {
+        M5.In_I2C.writeRegister8(kEs8311Address, reg[0], reg[1], 100000);
+    }
+}
 
 } // namespace
 
@@ -63,6 +80,7 @@ void HandsetAudio::M5CodecAdapter::speaker_tone(uint16_t frequency_hz, uint16_t 
 
 void HandsetAudio::M5CodecAdapter::speaker_end() {
     M5.Speaker.end();
+    power_down_es8311();
 }
 
 void HandsetAudio::M5CodecAdapter::delay_ms(uint16_t ms) {

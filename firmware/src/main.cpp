@@ -1,5 +1,10 @@
 #include <M5Unified.h>
 #include <Preferences.h>
+#include <driver/gpio.h>
+#include <driver/rtc_io.h>
+#include <esp_rtc_time.h>
+#include <esp_sleep.h>
+#include <esp_system.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -75,6 +80,69 @@ ptt::BacklightController g_backlight(ptt::config::kIdleBacklightTimeoutMs,
                                      ptt::config::kWakeDisplayDurationMs);
 bool g_btn_b_woke_screen = false;
 bool g_boot_ok = false;
+ptt::IdleSleepPolicy g_idle_sleep(ptt::config::kDeepSleepAfterIdleMs);
+
+// StickS3 wiring: BtnA = GPIO11, BtnB = GPIO12 (both RTC-capable, active low);
+// display backlight = GPIO38 (active high, not an RTC pad).
+constexpr gpio_num_t kBtnAGpio = GPIO_NUM_11;
+constexpr gpio_num_t kBtnBGpio = GPIO_NUM_12;
+constexpr gpio_num_t kBacklightGpio = GPIO_NUM_38;
+
+// A BtnB press that woke the handset from deep sleep must not also count as a click
+// (single click = Enter on the Mac). Ignore BtnB until it has been released this long.
+constexpr uint32_t kWakeButtonSettleMs = 600;
+bool g_ignore_btn_b_after_wake = false;
+uint32_t g_btn_b_released_at_ms = 0;
+
+// Survives deep sleep: lets the next boot report how long the handset actually slept.
+RTC_DATA_ATTR uint64_t g_rtc_sleep_started_us = 0;
+RTC_DATA_ATTR uint32_t g_rtc_deep_sleep_count = 0;
+
+void enter_deep_sleep() {
+    Serial.printf("[power] No button activity for %u s; entering deep sleep (wake: BtnA/BtnB)\n",
+                  static_cast<unsigned>(ptt::config::kDeepSleepAfterIdleMs / 1000U));
+    if (!g_bridge_link->prepare_for_deep_sleep(ptt::config::kDeepSleepShutdownTimeoutMs)) {
+        Serial.println("[power] Net task did not park in time; sleeping anyway");
+    }
+    // Mic/speaker are already idle (codec powered down). Blank and sleep the panel, then
+    // hold the backlight pin low: digital pads float in deep sleep and could light it.
+    g_ui.set_backlight(false);
+    M5.Display.sleep();
+    gpio_set_direction(kBacklightGpio, GPIO_MODE_OUTPUT);
+    gpio_set_level(kBacklightGpio, 0);
+    gpio_hold_en(kBacklightGpio);
+    gpio_deep_sleep_hold_en();
+
+    // Auto light sleep leaves a timer wakeup armed for the next FreeRTOS tick; without
+    // clearing it, deep sleep ends after <1 s. Only the buttons may wake the handset.
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    const uint64_t wake_mask = (1ULL << kBtnAGpio) | (1ULL << kBtnBGpio);
+    for (const gpio_num_t pin : {kBtnAGpio, kBtnBGpio}) {
+        rtc_gpio_pullup_en(pin);
+        rtc_gpio_pulldown_dis(pin);
+    }
+    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON); // keep pull-ups alive
+    esp_sleep_enable_ext1_wakeup_io(wake_mask, ESP_EXT1_WAKEUP_ANY_LOW);
+    ++g_rtc_deep_sleep_count;
+    g_rtc_sleep_started_us = esp_rtc_get_time_us();
+    Serial.flush();
+    esp_deep_sleep_start();
+}
+
+// Deep sleep follows the same idle rules as light sleep (screen off, no audio, quiescent
+// session, battery only) plus 20 min without button presses and both buttons released.
+void maybe_enter_deep_sleep(uint32_t now_ms, ptt::LightSleepInputs inputs) {
+#if PTT_DEEP_SLEEP_IGNORE_VBUS
+    inputs.external_power = false; // test builds: exercise deep sleep while on USB
+#endif
+    if (!g_idle_sleep.should_sleep(ptt::allow_light_sleep(inputs), now_ms)) {
+        return;
+    }
+    if (M5.BtnA.isPressed() || M5.BtnB.isPressed()) {
+        return;
+    }
+    enter_deep_sleep();
+}
 
 void render_fatal_error(const char* message) {
     ptt::UiFrame fatal{};
@@ -135,14 +203,43 @@ void setup() {
     // Drop from the 240 MHz default before peripherals start; APB stays at 80 MHz on ESP32-S3.
     setCpuFrequencyMhz(ptt::config::kCpuFrequencyMhz);
 
+    // Release the backlight pin held low through deep sleep before the display starts.
+    const esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
+    const uint64_t wake_pins =
+        (wake_cause == ESP_SLEEP_WAKEUP_EXT1) ? esp_sleep_get_ext1_wakeup_status() : 0;
+    gpio_hold_dis(kBacklightGpio);
+    gpio_deep_sleep_hold_dis();
+
     auto cfg = M5.config();
     // BtnPWR is unused; without this M5.update() polls the PMIC over I2C every ~4 ms
     // (~1.1 ms at 240 MHz, ~1.85 ms at 80 MHz per call), dominating idle CPU load.
     cfg.pmic_button = false;
+    // The PM1 5 V boost only feeds the Grove/HAT port, which the Handset does not use;
+    // it otherwise idles on the battery around the clock.
+    cfg.output_power = false;
+    // The IMU is unused; skipping its init leaves the BMI270 in its low-power reset state.
+    cfg.internal_imu = false;
     M5.begin(cfg);
     Serial.begin(115200);
     Serial.printf("[handset] Booting StickS3 Handset (CPU %u MHz)\n",
                   static_cast<unsigned>(getCpuFrequencyMhz()));
+    if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {
+        const uint64_t slept_ms = (esp_rtc_get_time_us() - g_rtc_sleep_started_us) / 1000ULL;
+        Serial.printf("[power] Deep sleep #%u ended after %llu ms (wake cause %d, ext1 pins 0x%llx)\n",
+                      static_cast<unsigned>(g_rtc_deep_sleep_count),
+                      static_cast<unsigned long long>(slept_ms), static_cast<int>(wake_cause),
+                      static_cast<unsigned long long>(wake_pins));
+    } else {
+        Serial.printf("[power] Reset reason %d\n", static_cast<int>(esp_reset_reason()));
+    }
+    if (wake_cause == ESP_SLEEP_WAKEUP_EXT1) {
+        const bool by_a = (wake_pins & (1ULL << kBtnAGpio)) != 0;
+        const bool by_b = (wake_pins & (1ULL << kBtnBGpio)) != 0;
+        Serial.printf("[power] Woke from deep sleep via %s (BtnA held at boot: %s)\n",
+                      by_a ? "BtnA" : (by_b ? "BtnB" : "unknown pin"),
+                      gpio_get_level(kBtnAGpio) == 0 ? "yes" : "no");
+        g_ignore_btn_b_after_wake = by_b;
+    }
 
     g_ui.begin();
     g_backlight.reset_at_boot(millis());
@@ -188,7 +285,21 @@ void loop() {
     const uint32_t now_ms = millis();
     PTT_PROF(mark(ptt::diag::LoopSection::Update));
 
+    // Swallow the BtnB press that woke the handset until BtnB has settled released, so
+    // the wake never turns into an Enter click or a mute toggle.
+    if (g_ignore_btn_b_after_wake) {
+        if (M5.BtnB.isPressed()) {
+            g_btn_b_released_at_ms = 0;
+        } else if (g_btn_b_released_at_ms == 0) {
+            g_btn_b_released_at_ms = now_ms == 0 ? 1 : now_ms;
+        } else if (static_cast<uint32_t>(now_ms - g_btn_b_released_at_ms) >= kWakeButtonSettleMs) {
+            g_ignore_btn_b_after_wake = false;
+        }
+    }
+    const bool btn_b_live = !g_ignore_btn_b_after_wake;
+
     if (M5.BtnA.wasPressed() || M5.BtnB.wasPressed()) {
+        g_idle_sleep.on_activity(now_ms);
 #if PTT_POWER_DIAG
         if (g_power.sleep_allowed()) {
             g_diag_after_wake_pending = true;
@@ -210,7 +321,7 @@ void loop() {
     // 2. BtnB pressed:
     //    - During an active Dictation Session -> cancel immediately.
     //    - Outside capture -> wake backlight (5 s if asleep, keeping Enter suppressed on wake).
-    if (M5.BtnB.wasPressed()) {
+    if (btn_b_live && M5.BtnB.wasPressed()) {
         const bool audio_capturing = g_audio->is_capturing();
         if (audio_capturing) {
             // Stop DMA & end Mic first so no trailing DMA chunks land after discard().
@@ -236,7 +347,7 @@ void loop() {
 
     // 3. BtnB single-click while awake -> send Enter to Bridge (asleep click only woke screen);
     //    BtnB double-click while idle -> toggle Chirp mute and persist to NVS.
-    if (M5.BtnB.wasSingleClicked()) {
+    if (btn_b_live && M5.BtnB.wasSingleClicked()) {
         const bool screen_awake_before_click = !g_btn_b_woke_screen;
         g_btn_b_woke_screen = false;
         bool queued_enter = false;
@@ -248,7 +359,7 @@ void loop() {
         }
     }
 
-    if (M5.BtnB.wasDoubleClicked()) {
+    if (btn_b_live && M5.BtnB.wasDoubleClicked()) {
         g_btn_b_woke_screen = false;
         g_backlight.on_activity(now_ms);
         bool toggled = false;
@@ -380,6 +491,7 @@ void loop() {
     const bool was_sleep_allowed = g_power.sleep_allowed();
 #endif
     g_power.update(sleep_inputs);
+    maybe_enter_deep_sleep(millis(), sleep_inputs);
 #if PTT_POWER_DIAG
     // Plugging USB back in (or any other wake) re-enables the link: dump residency soon after.
     if (was_sleep_allowed && !g_power.sleep_allowed()) {

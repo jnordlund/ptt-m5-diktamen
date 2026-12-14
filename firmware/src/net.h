@@ -28,6 +28,9 @@ public:
     // Called from the main loop on user activity: skip any pending retry backoff so a
     // button press reconnects promptly even after a long offline period.
     void nudge() { nudge_.store(true, std::memory_order_release); }
+    // Blocks until the net task has saved the AP/Bridge to RTC memory and turned Wi-Fi off
+    // (or timeout_ms passes). The task then parks for good; only esp_deep_sleep_start() follows.
+    bool prepare_for_deep_sleep(uint32_t timeout_ms);
 
 private:
     static void task_entry(void* param);
@@ -41,9 +44,8 @@ private:
     void flush_outbound();
     void update_wifi_power_mode(bool wifi_connected);
     void apply_nudge(uint32_t now_ms);
-    bool handle_radio_sleep();
-    void enter_radio_sleep();
-    void exit_radio_sleep();
+    void resume_after_deep_sleep();
+    void shut_down_for_deep_sleep();
 
     SessionController& controller_;
     PcmRingBuffer& ring_;
@@ -65,16 +67,9 @@ private:
     ReconnectBackoff discovery_backoff_;
     ReconnectBackoff wifi_backoff_;
     uint32_t next_wifi_attempt_ms_ = 0;
-    RadioSleepPolicy radio_sleep_policy_;
-    bool radio_asleep_ = false;
-    bool reconnect_ws_after_wake_ = false;
-    // Last joined AP, so waking from radio sleep can rejoin directly instead of scanning.
-    std::string last_ssid_;
-    std::string last_psk_;
-    int32_t last_channel_ = 0;
-    uint8_t last_bssid_[6] = {};
-    bool has_last_ap_ = false;
     std::atomic<bool> nudge_{false};
+    std::atomic<bool> deep_sleep_requested_{false};
+    std::atomic<bool> deep_sleep_ready_{false};
 
     std::string auth_header_;
     std::string bridge_host_;
