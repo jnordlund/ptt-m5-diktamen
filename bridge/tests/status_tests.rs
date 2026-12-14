@@ -3,8 +3,8 @@ use ptt_bridge::model::ModelEntry;
 use ptt_bridge::protocol::{EmptyReason, ErrorCode};
 use ptt_bridge::settings::{Setting, SettingsStatus};
 use ptt_bridge::status::{
-    BridgeEvent, MenuAction, MenuEntry, MenuItem, MenuSettings, SessionOutcome, StatusIcon,
-    StatusModel,
+    BridgeEvent, LoginItem, MenuAction, MenuEntry, MenuItem, MenuSettings, SessionOutcome,
+    StatusIcon, StatusModel,
 };
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -613,4 +613,54 @@ fn failed_resume_needs_attention_until_pause_changes_again() {
     m.apply(&BridgeEvent::Paused(false));
     assert_eq!(m.icon(), StatusIcon::Ready);
     assert!(!info_rows(&m.menu(None)).iter().any(|r| r.starts_with('⚠')));
+}
+
+#[test]
+fn launch_at_login_row_appears_only_for_the_installed_app() {
+    let mut m = ready_model();
+    let titles = |entries: &[MenuEntry]| -> Vec<String> {
+        entries
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item(item) => Some(item.title.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(!titles(&menu_with(&m, &config(""))).contains(&"Starta vid inloggning".to_string()));
+
+    m.login_item = Some(LoginItem::Disabled);
+    let entries = menu_with(&m, &config(""));
+    let all = titles(&entries);
+    let pause = all.iter().position(|t| t == "Pausa diktering").unwrap();
+    assert_eq!(all[pause + 1], "Starta vid inloggning", "{all:?}");
+    let login = item(&entries, "Starta vid inloggning");
+    assert!(!login.checked);
+    assert_eq!(login.action, Some(MenuAction::SetLaunchAtLogin(true)));
+
+    m.login_item = Some(LoginItem::Enabled);
+    let login = item(&menu_with(&m, &config("")), "Starta vid inloggning").clone();
+    assert!(login.checked);
+    assert_eq!(login.action, Some(MenuAction::SetLaunchAtLogin(false)));
+}
+
+#[test]
+fn launch_at_login_awaiting_approval_opens_login_items_settings() {
+    let mut m = ready_model();
+    m.login_item = Some(LoginItem::RequiresApproval);
+    let entries = menu_with(&m, &config(""));
+    let login = item(
+        &entries,
+        "Starta vid inloggning: godkänn i Systeminställningar…",
+    );
+    assert!(!login.checked);
+    assert_eq!(login.action, Some(MenuAction::OpenLoginItemsSettings));
+}
+
+#[test]
+fn launch_at_login_works_without_a_settings_store() {
+    let mut m = ready_model();
+    m.login_item = Some(LoginItem::Enabled);
+    let entries = m.menu(None);
+    assert!(item(&entries, "Starta vid inloggning").checked);
 }

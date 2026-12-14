@@ -9,7 +9,7 @@ use crate::service::{
 };
 use crate::settings::SettingsStore;
 use crate::status::{
-    BridgeEvent, EventSink, MenuAction, MenuEntry, MenuSettings, StatusIcon, StatusModel,
+    BridgeEvent, EventSink, LoginItem, MenuAction, MenuEntry, MenuSettings, StatusIcon, StatusModel,
 };
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
@@ -20,7 +20,11 @@ use objc2_app_kit::{
     NSMenuDelegate, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPasteboard,
     NSPasteboardTypeString, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
-use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSObjectProtocol, NSString, NSURL};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSData, NSObject, NSObjectProtocol, NSSize, NSString,
+    NSUserDefaults, NSURL,
+};
+use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -70,6 +74,7 @@ define_class!(
         /// Re-read `config.toml` and the model folder every time the menu opens.
         #[unsafe(method(menuNeedsUpdate:))]
         fn menu_needs_update(&self, _menu: &NSMenu) {
+            refresh_login_item();
             render();
         }
     }
@@ -132,6 +137,7 @@ pub fn run(store: Result<Arc<SettingsStore>, String>, log_path: PathBuf) {
     let (commands, command_rx) = mpsc::unbounded_channel();
     let target = MenuTarget::new(mtm);
     menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
+    register_login_item_on_first_launch();
     let mut model = StatusModel::default();
     let runtime_done = match &store {
         Ok(_) => false,
@@ -158,6 +164,7 @@ pub fn run(store: Result<Arc<SettingsStore>, String>, log_path: PathBuf) {
             runtime_done,
         });
     });
+    refresh_login_item();
     render();
 
     if let Ok(store) = store {
@@ -341,6 +348,12 @@ fn on_action(action: MenuAction) {
                 open(&["-t", &store.path().to_string_lossy()]);
             }
         }
+        MenuAction::SetLaunchAtLogin(on) => {
+            set_launch_at_login(on);
+            refresh_login_item();
+            render();
+        }
+        MenuAction::OpenLoginItemsSettings => open_login_items_settings(),
         MenuAction::CopyAuthToken => {
             // The token the running listener accepts; a changed token on disk
             // only applies after "Starta om Bridge" (see the restart hint).
@@ -452,14 +465,8 @@ fn render() {
         let mtm = MainThreadMarker::new().expect("main thread");
 
         if let Some(button) = ui.status_item.button(mtm) {
-            let (symbol, tooltip) = icon_symbol(icon);
-            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                &NSString::from_str(symbol),
-                Some(&NSString::from_str(tooltip)),
-            );
-            if let Some(image) = &image {
-                image.setTemplate(true);
-            }
+            let (png, tooltip) = icon_image(icon);
+            let image = template_image(png, tooltip);
             button.setImage(image.as_deref());
             button.setToolTip(Some(&NSString::from_str(tooltip)));
         }
@@ -536,14 +543,31 @@ fn menu_item(
     }
 }
 
-fn icon_symbol(icon: StatusIcon) -> (&'static str, &'static str) {
-    match icon {
-        StatusIcon::Ready => ("waveform", "PTT Bridge: redo"),
-        StatusIcon::Session => ("waveform.badge.mic", "PTT Bridge: diktering pågår"),
-        StatusIcon::LoadingModel => ("hourglass", "PTT Bridge: laddar modell"),
-        StatusIcon::Paused => ("pause.circle", "PTT Bridge: diktering pausad"),
-        StatusIcon::NeedsAttention => ("exclamationmark.triangle", "PTT Bridge: åtgärd krävs"),
+/// The walkie-talkie template images drawn by `macos/make-icons.swift`
+/// (18 × 18 pt @2x), embedded so `cargo run` shows them too.
+fn icon_image(icon: StatusIcon) -> (&'static [u8], &'static str) {
+    macro_rules! png {
+        ($name:literal) => {
+            include_bytes!(concat!("../macos/menubar/menubar-", $name, ".png"))
+        };
     }
+    match icon {
+        StatusIcon::Ready => (png!("ready"), "PTT Bridge: redo"),
+        StatusIcon::Session => (png!("session"), "PTT Bridge: diktering pågår"),
+        StatusIcon::LoadingModel => (png!("loading"), "PTT Bridge: laddar modell"),
+        StatusIcon::Paused => (png!("paused"), "PTT Bridge: diktering pausad"),
+        StatusIcon::NeedsAttention => (png!("attention"), "PTT Bridge: åtgärd krävs"),
+    }
+}
+
+/// An 18 × 18 pt template image (tinted by the menu bar) from PNG bytes.
+fn template_image(png: &[u8], description: &str) -> Option<Retained<NSImage>> {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    let image = NSImage::initWithData(mtm.alloc::<NSImage>(), &NSData::with_bytes(png))?;
+    image.setSize(NSSize::new(18.0, 18.0));
+    image.setTemplate(true);
+    image.setAccessibilityDescription(Some(&NSString::from_str(description)));
+    Some(image)
 }
 
 fn open(args: &[&str]) {
@@ -578,6 +602,88 @@ fn relaunch() {
     if let Err(err) = result {
         error!("failed to relaunch Bridge: {err}");
     }
+}
+
+/// Where `install-app.sh` puts the app. Only that copy is offered as a login
+/// item, so a build in `target/` never registers itself.
+const INSTALLED_APP_PREFIX: &str = "/Applications/";
+
+/// Set once the installed app has registered itself as a login item, so a
+/// later "off" in the menu is not undone on the next launch.
+const LOGIN_ITEM_DEFAULTS_KEY: &str = "LoginItemRegisteredOnFirstLaunch";
+
+fn running_from_installed_app() -> bool {
+    std::env::current_exe().is_ok_and(|exe| {
+        exe.starts_with(INSTALLED_APP_PREFIX)
+            && exe
+                .ancestors()
+                .any(|p| p.extension().is_some_and(|ext| ext == "app"))
+    })
+}
+
+/// Re-read the login item status into the model. Only when the menu opens or
+/// the user toggled it: the status is an IPC round-trip, renders are frequent.
+fn refresh_login_item() {
+    let status = login_item_status();
+    UI.with(|ui| {
+        if let Some(ui) = ui.borrow_mut().as_mut() {
+            ui.model.login_item = status;
+        }
+    });
+}
+
+/// `None` unless running as the installed app.
+fn login_item_status() -> Option<LoginItem> {
+    if !running_from_installed_app() {
+        return None;
+    }
+    // SAFETY: plain ServiceManagement calls on the main app's service.
+    let status = unsafe { SMAppService::mainAppService().status() };
+    Some(match status {
+        SMAppServiceStatus::Enabled => LoginItem::Enabled,
+        SMAppServiceStatus::RequiresApproval => LoginItem::RequiresApproval,
+        _ => LoginItem::Disabled,
+    })
+}
+
+fn set_launch_at_login(on: bool) {
+    // SAFETY: plain ServiceManagement calls on the main app's service.
+    let service = unsafe { SMAppService::mainAppService() };
+    let result = if on {
+        unsafe { service.registerAndReturnError() }
+    } else {
+        unsafe { service.unregisterAndReturnError() }
+    };
+    match result {
+        Ok(()) => info!("Start at login {}", if on { "enabled" } else { "disabled" }),
+        Err(err) => warn!(
+            "Could not {} start at login: {}",
+            if on { "enable" } else { "disable" },
+            err.localizedDescription()
+        ),
+    }
+    if on && login_item_status() == Some(LoginItem::RequiresApproval) {
+        open_login_items_settings();
+    }
+}
+
+fn open_login_items_settings() {
+    // SAFETY: opens System Settings; no arguments.
+    unsafe { SMAppService::openSystemSettingsLoginItems() };
+}
+
+/// The first launch from `/Applications` turns start at login on (`spec.md` §9).
+fn register_login_item_on_first_launch() {
+    if !running_from_installed_app() {
+        return;
+    }
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = NSString::from_str(LOGIN_ITEM_DEFAULTS_KEY);
+    if defaults.boolForKey(&key) {
+        return;
+    }
+    set_launch_at_login(true);
+    defaults.setBool_forKey(true, &key);
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]

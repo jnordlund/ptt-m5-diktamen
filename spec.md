@@ -141,7 +141,7 @@ sequenceDiagram
 ## 6. Bridge-specifikation (`bridge/`)
 
 ### Teknikstack (Rust)
-- **Språk:** **Rust** (en enda nativ Mach-O-binär `ptt-bridge` → egen macOS Accessibility TCC-post och enkel `launchd`-drift).
+- **Språk:** **Rust** (en enda nativ Mach-O-binär `ptt-bridge`, paketerad som `PTT Bridge.app` med egen macOS Accessibility TCC-post; se §9).
 - **Inferens:** `transcribe-cpp = { version = "0.6", features = ["metal"] }` (`handy-computer/transcribe.cpp` på Apple Metal).
 - **WebSocket & Async:** `tokio` + `tokio-tungstenite`.
 - **mDNS:** `mdns-sd` (eller `dns-sd-native`) för `_m5ptt._tcp.local.`.
@@ -159,9 +159,9 @@ sequenceDiagram
 4. Vänta `restore_delay_ms = 150` (konfigurerbart) och återställ ursprungligt `NSPasteboard`.
 5. Vid `{"type":"enter"}` från **Handset** skickas en vanlig `Return`-tangenttryckning (keycode `0x24`, inga modifierare) via `CGEventPost(HID)` utan att röra `NSPasteboard` (serialiserat efter eventuella pågående **Dictation Sessions** i arbetskön så inklistring alltid hinner klart före `Return`).
 
-### Konfiguration & `launchd`
+### Konfiguration & drift
 - Default sökväg: `~/.config/ptt-m5-diktamen/config.toml` (överskrivbar med `--config <path>`).
-- Skeppas med `launchd`-mall (`~/Library/LaunchAgents/se.jnordlund.ptt-bridge.plist`) med loggning till `~/Library/Logs/ptt-bridge.log`.
+- Körs som `/Applications/PTT Bridge.app` med start vid inloggning via `SMAppService` och loggning till `~/Library/Logs/ptt-bridge.log` (se §9 och `bridge/macos/README.md`). Den tidigare `launchd`-mallen ersätts.
 
 ---
 
@@ -173,17 +173,36 @@ ptt-m5-diktamen/
 ├── GLOSSARY.md
 ├── spec.md                  # Denna beslutsklara specifikation
 ├── docs/agents/             # Issue tracker, triage labels & domain docs
+├── docs/adr/                # Arkitekturbeslut (ADR-0001: Bridge som menyradsapp)
 ├── bridge/                  # Rust-projekt (ptt-bridge)
 │   ├── Cargo.toml
 │   ├── config.example.toml
-│   ├── launchd/se.jnordlund.ptt-bridge.plist
-│   └── src/
-│       ├── main.rs          # CLI, config, AXIsProcessTrusted & uppstart
-│       ├── config.rs        # config.toml-laddare
-│       ├── protocol.rs      # v1 JSON-meddelanden & validering
-│       ├── server.rs        # tokio-tungstenite WS + Bearer auth + mDNS
-│       ├── transcriber.rs   # Varm transcribe-cpp (Metal) + längd/RMS-filter
-│       └── paster.rs        # Multi-type NSPasteboard save/restore + CGEvent Cmd+V
+│   ├── macos/
+│   │   ├── Info.plist       # Bundle-ID se.jnordlund.ptt-bridge, LSUIElement
+│   │   ├── AppIcon.icns     # Appikon (walkie-talkie)
+│   │   ├── menubar/         # Mallbilder för menyradsikonen, en per tillstånd
+│   │   ├── make-icons.swift # Ritar appikonen och menyradsikonerna
+│   │   └── README.md        # Installation, signering, Hjälpmedel, utvecklingsläge
+│   ├── scripts/
+│   │   ├── install-app.sh   # Bygg, signera, installera i /Applications, pensionera LaunchAgent
+│   │   └── make-icons.sh    # Generera AppIcon.icns och menubar/*.png
+│   ├── src/
+│   │   ├── main.rs          # CLI (--headless), loggning & uppstart
+│   │   ├── app.rs           # Menyradsappen: AppKit, Status Menu, start vid inloggning
+│   │   ├── status.rs        # Status Menu-modell (ren, testbar) & BridgeEvent
+│   │   ├── service.rs       # Starta/pausa/stänga Bridge
+│   │   ├── settings.rs      # config.toml: läs, skriv tillbaka (toml_edit), bevaka
+│   │   ├── config.rs        # Config-typer & validering
+│   │   ├── ws.rs            # tokio-tungstenite WS + Bearer auth
+│   │   ├── mdns.rs          # _m5ptt._tcp-annonsering
+│   │   ├── protocol.rs      # v1 JSON-meddelanden & validering
+│   │   ├── session.rs       # Dictation Session-kö: filter, Input Gain, transkribering
+│   │   ├── gain.rs          # Input Gain
+│   │   ├── model.rs         # Modellista & Model Swap
+│   │   ├── transcriber.rs   # transcribe-cpp (Metal), laddning & förvärmning
+│   │   ├── paster.rs        # Multi-type NSPasteboard save/restore + CGEvent Cmd+V
+│   │   └── logging.rs       # Roterande loggfil
+│   └── tests/
 └── firmware/                # PlatformIO-projekt (M5Stack StickS3)
     ├── platformio.ini       # pioarduino + M5Unified@^0.3.1 + WebSockets@^2.6.1
     ├── include/
@@ -229,7 +248,7 @@ Empiriskt uppmätta på fysiska M5Stack StickS3 (**Handset**, `ES8311` + `M5Unif
 - **Bundle:** `CFBundleIdentifier = se.jnordlund.ptt-bridge`, `LSUIElement = true` (ingen Dock-ikon), `LSMinimumSystemVersion = 13.0`.
 
 ### Statusmenyn (**Status Menu**)
-Ikonen i menyraden visar tillstånd: *redo*, *Dictation Session pågår*, *laddar modell*, *pausad* och *åtgärd krävs* (saknad Hjälpmedel-behörighet, modell som inte gick att ladda).
+Ikonen i menyraden är en walkie-talkie (samma motiv som appikonen) som visar tillstånd: *redo*, *Dictation Session pågår* (radiovågor), *laddar modell* (timglas), *pausad* (paus) och *åtgärd krävs* (utropstecken; saknad Hjälpmedel-behörighet, modell som inte gick att ladda).
 
 ```text
 ● Handset ansluten · 192.168.1.42 · 🔋 78 %
@@ -303,9 +322,9 @@ När diktering är pausad stänger **Bridge** sin WebSocket-lyssnare och avregis
 Utan `launchd` finns ingen stdout-omdirigering, så appen skriver själv `tracing`-loggen till `~/Library/Logs/ptt-bridge.log` (samma sökväg som idag). Filen roteras vid `10 MB` och en tidigare fil behålls. "Visa logg…" öppnar filen i Console.app.
 
 ### Installation, signering & start vid inloggning
-- **Installation:** `bridge/scripts/install-app.sh` bygger `--release`, sätter ihop `PTT Bridge.app` från `bridge/macos/Info.plist` och ikonen, signerar, kopierar till `/Applications` med `ditto`, stoppar och tar bort den gamla LaunchAgent (`launchctl bootout` + radera plisten) och startar appen.
+- **Installation:** `bridge/scripts/install-app.sh` bygger `--release`, sätter ihop `PTT Bridge.app` från `bridge/macos/Info.plist` och ikonen, signerar, kopierar till `/Applications` med `ditto`, stoppar och tar bort den gamla LaunchAgent (`launchctl bootout` + radera plisten) och startar appen. Första starten från `/Applications` slår på start vid inloggning; slås den av i menyn förblir den av.
 - **Signering:** med en fast identitet (`PTT_SIGN_IDENTITY`, t.ex. `Apple Development: …`) och ett stabilt bundle-ID. Då knyts Hjälpmedel-behörigheten till appens designated requirement och finns kvar efter ombyggnad. Ad hoc-signering (`-`) är tillåten men skriptet varnar för att behörigheten kan behöva ges på nytt efter varje bygge.
-- **Start vid inloggning:** `SMAppService.mainApp` (`register`/`unregister`) ersätter `launchd`-plisten. Bocken i menyn speglar `SMAppService.status`. Eftersom `KeepAlive` försvinner startar ett krascherat Bridge inte om automatiskt. Det är accepterat (se ADR-0001).
+- **Start vid inloggning:** `SMAppService.mainApp` (`register`/`unregister`) ersätter `launchd`-plisten. Bocken i menyn speglar `SMAppService.status` och visas bara när appen körs från `/Applications`. Kräver macOS godkännande visas "Starta vid inloggning: godkänn i Systeminställningar…", som öppnar Inloggningsobjekt. Eftersom `KeepAlive` försvinner startar ett krascherat Bridge inte om automatiskt. Det är accepterat (se ADR-0001).
 - `bridge/launchd/` tas bort när appen är verifierad. Headless-läget kan fortfarande köras från terminalen.
 
 ### Utanför Fas 3 (Bridge-appen)
