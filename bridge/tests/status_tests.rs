@@ -237,6 +237,7 @@ fn failed_model_swap_needs_attention_until_the_next_attempt() {
         name: "notes".into(),
     });
     m.apply(&BridgeEvent::ModelLoadFailed {
+        name: "notes".into(),
         path: "/models/notes.bin".into(),
         message: "failed to load model /models/notes.bin: bad magic".into(),
     });

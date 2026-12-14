@@ -22,7 +22,7 @@ pub struct Bridge {
     listener: TcpListener,
     local_addr: SocketAddr,
     config: LiveConfig,
-    transcribers: TranscriberSlot,
+    model_slot: TranscriberSlot,
     paster: Arc<dyn Paster>,
     events: EventSink,
 }
@@ -65,7 +65,7 @@ impl HandsetSlot {
 struct BridgeContext {
     config: LiveConfig,
     events: EventSink,
-    transcribers: TranscriberSlot,
+    model_slot: TranscriberSlot,
     job_tx: mpsc::UnboundedSender<WorkerJob>,
     shutdown_rx: watch::Receiver<bool>,
     handset_slot: Arc<HandsetSlot>,
@@ -79,11 +79,11 @@ struct ActiveDictation {
 impl Bridge {
     pub async fn bind(
         config: impl Into<LiveConfig>,
-        transcribers: impl Into<TranscriberSlot>,
+        model_slot: impl Into<TranscriberSlot>,
         paster: Arc<dyn Paster>,
     ) -> Result<Self, std::io::Error> {
         let config = config.into();
-        let transcribers = transcribers.into();
+        let model_slot = model_slot.into();
         let addr = {
             let cfg = config.get();
             format!("{}:{}", cfg.bind_addr, cfg.port)
@@ -94,7 +94,7 @@ impl Bridge {
             listener,
             local_addr,
             config,
-            transcribers,
+            model_slot,
             paster,
             events: EventSink::default(),
         })
@@ -117,7 +117,7 @@ impl Bridge {
         let worker = tokio::spawn(run_worker(
             job_rx,
             self.config.clone(),
-            self.transcribers.clone(),
+            self.model_slot.clone(),
             Arc::clone(&self.paster),
             self.events.clone(),
         ));
@@ -125,7 +125,7 @@ impl Bridge {
         let ctx = BridgeContext {
             config: self.config,
             events: self.events,
-            transcribers: self.transcribers,
+            model_slot: self.model_slot,
             job_tx,
             shutdown_rx: shutdown_rx.clone(),
             handset_slot: Arc::new(HandsetSlot::default()),
@@ -215,7 +215,7 @@ async fn handle_handset(stream: TcpStream, peer: SocketAddr, mut ctx: BridgeCont
 
     let _ = reply_tx.send(BridgeMessage::Hello {
         v: PROTOCOL_VERSION,
-        model: ctx.transcribers.get().model_name().to_string(),
+        model: ctx.model_slot.get().model_name().to_string(),
         ready: true,
     });
 

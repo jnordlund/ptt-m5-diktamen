@@ -14,7 +14,7 @@ pub const AUTO_MAX_FACTOR: f32 = 15.848_932;
 /// [`AUTO_TARGET_PEAK`], capped at [`AUTO_MAX_FACTOR`] and never below ×1.
 pub fn apply_input_gain(samples: &mut [f32], gain: InputGain) -> f32 {
     let factor = match gain {
-        InputGain::Off => return 1.0,
+        InputGain::Off => 1.0,
         InputGain::Plus6Db => 2.0,
         InputGain::Plus12Db => 4.0,
         InputGain::Plus18Db => 8.0,
@@ -33,8 +33,10 @@ pub fn apply_input_gain(samples: &mut [f32], gain: InputGain) -> f32 {
     }
 
     let mut clipped = 0usize;
+    let mut peak = 0.0f32;
     for s in samples.iter_mut() {
         let amplified = *s * factor;
+        peak = peak.max(amplified.abs());
         if amplified.abs() > 1.0 {
             clipped += 1;
         }
@@ -43,7 +45,7 @@ pub fn apply_input_gain(samples: &mut [f32], gain: InputGain) -> f32 {
     debug!("Input Gain {}: ×{factor:.2}", gain.as_str());
     if clipped > 0 {
         debug!(
-            "Input Gain clipped {clipped} of {} samples at full scale",
+            "Input Gain clipped {clipped} of {} samples (peak {peak:.2} before clamping)",
             samples.len()
         );
     }

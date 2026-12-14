@@ -24,7 +24,7 @@ pub enum WorkerJob {
 pub async fn run_worker(
     mut rx: mpsc::UnboundedReceiver<WorkerJob>,
     config: LiveConfig,
-    transcribers: TranscriberSlot,
+    model_slot: TranscriberSlot,
     paster: Arc<dyn Paster>,
     events: EventSink,
 ) {
@@ -39,7 +39,7 @@ pub async fn run_worker(
                 // config.toml changes apply to the next session.
                 let cfg = config.get();
                 // Resolved per session too, so a model hot-swap lands between sessions.
-                let tr = transcribers.get();
+                let tr = model_slot.get();
                 let ps = Arc::clone(&paster);
 
                 let response = tokio::task::spawn_blocking(move || {

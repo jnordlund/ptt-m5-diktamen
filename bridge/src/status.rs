@@ -2,6 +2,7 @@
 
 use crate::protocol::{BridgeMessage, EmptyReason, ErrorCode};
 use crate::settings::SettingsStatus;
+use crate::transcriber::Transcriber;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use tokio::sync::mpsc;
@@ -36,6 +37,7 @@ pub enum BridgeEvent {
     },
     /// A model swap failed; the previous model keeps serving.
     ModelLoadFailed {
+        name: String,
         path: PathBuf,
         message: String,
     },
@@ -45,6 +47,16 @@ pub enum BridgeEvent {
     },
     AccessibilityTrusted(bool),
     Settings(SettingsStatus),
+}
+
+impl BridgeEvent {
+    /// `ModelLoaded` for the model now serving Dictation Sessions.
+    pub fn model_loaded(transcriber: &dyn Transcriber) -> Self {
+        Self::ModelLoaded {
+            name: transcriber.model_name().to_string(),
+            vocabulary_supported: transcriber.supports_vocabulary(),
+        }
+    }
 }
 
 /// How a Dictation Session ended.
@@ -215,12 +227,9 @@ impl StatusModel {
                 self.loading_model = None;
                 self.model_error = None;
             }
-            BridgeEvent::ModelLoadFailed { path, message } => {
+            BridgeEvent::ModelLoadFailed { name, message, .. } => {
                 self.loading_model = None;
-                self.model_error = Some(format!(
-                    "{}: {message}",
-                    crate::transcriber::model_name_of(path)
-                ));
+                self.model_error = Some(format!("{name}: {message}"));
             }
             BridgeEvent::StartupFailed { message } => self.startup_error = Some(message.clone()),
             BridgeEvent::AccessibilityTrusted(trusted) => self.accessibility_trusted = *trusted,

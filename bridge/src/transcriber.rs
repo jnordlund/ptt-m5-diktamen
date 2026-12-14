@@ -14,7 +14,7 @@ pub enum TranscribeError {
 }
 
 /// Per-run options for [`Transcriber::transcribe`].
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug)]
 pub struct TranscribeOptions<'a> {
     /// ISO hint (e.g. `"sv"`), or `None` to autodetect.
     pub language: Option<&'a str>,
@@ -46,7 +46,7 @@ pub fn model_name_of(path: &Path) -> String {
 /// whisper.cpp `.bin`; the format is detected from the file header.
 pub struct LocalTranscriber {
     model_name: String,
-    vocabulary: bool,
+    supports_vocabulary: bool,
     _model: Model,
     session: Mutex<Session>,
 }
@@ -63,11 +63,11 @@ impl LocalTranscriber {
         let t0 = Instant::now();
         let model = Model::load(path).map_err(load_err)?;
         let mut session = model.session().map_err(load_err)?;
-        let vocabulary = model.supports(Feature::Vocabulary);
+        let supports_vocabulary = model.supports(Feature::Vocabulary);
         info!(
             "Loaded {model_name} in {} ms (vocabulary {})",
             t0.elapsed().as_millis(),
-            if vocabulary {
+            if supports_vocabulary {
                 "supported"
             } else {
                 "not supported"
@@ -90,7 +90,7 @@ impl LocalTranscriber {
 
         Ok(Self {
             model_name,
-            vocabulary,
+            supports_vocabulary,
             _model: model,
             session: Mutex::new(session),
         })
@@ -103,7 +103,7 @@ impl Transcriber for LocalTranscriber {
     }
 
     fn supports_vocabulary(&self) -> bool {
-        self.vocabulary
+        self.supports_vocabulary
     }
 
     fn transcribe(
