@@ -1,7 +1,8 @@
 # M5Stack StickS3 – Trådlös Push-to-Talk (Specifikation)
 
 > **Status:** Beslutsklar och verifierad (Fas 1 + Fas 2). Alla tekniska och UX-relaterade beslut är låsta via [Wayfinder: M5Stack StickS3 Wireless Push-to-Talk (Phase 1 & 2)](https://github.com/jnordlund/ptt-m5-diktamen/issues/1).  
-> **Domänordlista:** Se [GLOSSARY.md](./GLOSSARY.md) (**Handset**, **Bridge**, **Dictation Session**, **Chirp**).
+> **Fas 3 (Bridge som menyradsapp):** Specificerad i [avsnitt 9](#9-fas-3--bridge-som-menyradsapp), beslut i [ADR-0001](./docs/adr/0001-bridge-as-menu-bar-app.md).  
+> **Domänordlista:** Se [GLOSSARY.md](./GLOSSARY.md) (**Handset**, **Bridge**, **Dictation Session**, **Chirp**, **Status Menu**, **Input Gain**, **Silence Gate**).
 
 ---
 
@@ -20,7 +21,7 @@ Användaren håller inne `BtnA` på **Handset** och pratar. Ljudet spelas omedel
 - Fas 3 Smart-läge på `BtnB` (LLM-städning, översättning, auto-`Enter`).
 - Fas 3 Deep Sleep och `BMI270` IMU *lyft-för-att-väcka*.
 - Helengelska dikteringslägen eller sekundär engelsk modell.
-- macOS menyrad-GUI (CLI/`launchd`-bakgrundsprocess räcker).
+- macOS menyrad-GUI (CLI/`launchd`-bakgrundsprocess räcker). *Specificeras som Fas 3 i [avsnitt 9](#9-fas-3--bridge-som-menyradsapp).*
 
 ---
 
@@ -210,3 +211,105 @@ Empiriskt uppmätta på fysiska M5Stack StickS3 (**Handset**, `ES8311` + `M5Unif
   - Aktiveras automatiskt efter `kWifiModemSleepGraceMs = 2000 ms` stabilt `Idle` (ansluten **Bridge** utan väntande kontrollmeddelanden) och lägger Core 0 på `kWifiModemSleepIdleTickMs = 10 ms` tick-vila.
   - Väcks omedelbart tillbaka till `WIFI_PS_NONE` före Wi-Fi-återanslutning samt vid `BtnA`-tryck (`<= 10 ms` vakningstid på Core 0; total Start-**Chirp** + `M5.Mic.begin()` uppmätt till `61–69 ms` inkl. 35 ms Start-**Chirp**, med 0 tappade första stavelser tack vare PSRAM-buffring).
   - Batteridrift (250 mAh LiPo) med `140/255`-**Chirps** verifierad utan brownout-omstarter.
+
+---
+
+## 9. Fas 3 – Bridge som menyradsapp
+
+> **Status:** Beslutad, ej implementerad. Beslutet att ersätta `launchd`-tjänsten med en menyradsapp är dokumenterat i [ADR-0001](./docs/adr/0001-bridge-as-menu-bar-app.md). Uppdelning i implementationsärenden sker i GitHub-issues under Fas 3-paraplyet.
+
+### Mål
+**Bridge** körs som en liten menyradsapp, `PTT Bridge.app`, installerad i `/Applications`. Den ersätter LaunchAgent-plisten. Appen visar status och låter användaren ändra de vanligaste inställningarna utan att redigera `config.toml` eller starta om, bland annat **Input Gain**, känslighet och transkriberingsmodell.
+
+### Arkitektur (endast Rust)
+- **En process, en binär:** samma Rust-crate (`ptt-bridge`) byggs till `PTT Bridge.app/Contents/MacOS/ptt-bridge`. Ingen Swift, ingen Tauri, ingen hjälpprocess. Appen får därmed en egen post för Hjälpmedel (Accessibility) i TCC.
+- **Trådmodell:** AppKit äger huvudtråden (`NSApplication` med `NSApplicationActivationPolicy::Accessory`). `tokio`-runtime med WebSocket, mDNS och Dictation-kö körs på bakgrundstrådar. Status skickas från runtime till UI via kanal och läggs på huvudtråden. Ändringar från menyn skickas tillbaka via samma inställningslager.
+- **Menyrad:** `NSStatusItem` + `NSMenu` via `objc2-app-kit` (finns redan som beroende). Inga inställningsfönster; allt som inte får plats i menyn redigeras i `config.toml` via "Öppna config.toml…".
+- **Headless-läge kvar:** `ptt-bridge --headless` kör Bridge utan menyrad, som idag. Det används för utveckling och felsökning (`cargo run -- --headless`).
+- **Bundle:** `CFBundleIdentifier = se.jnordlund.ptt-bridge`, `LSUIElement = true` (ingen Dock-ikon), `LSMinimumSystemVersion = 13.0`.
+
+### Statusmenyn (**Status Menu**)
+Ikonen i menyraden visar tillstånd: *redo*, *Dictation Session pågår*, *laddar modell*, *pausad* och *åtgärd krävs* (saknad Hjälpmedel-behörighet, modell som inte gick att ladda).
+
+```text
+● Handset ansluten · 192.168.1.42 · 🔋 78 %
+  Modell: pianissimo-sv-Q8_0 · senast 212 ms
+─────────────────────────────
+  Förstärkning            ▸  Av · +6 dB · +12 dB · +18 dB · Auto
+  Känslighet              ▸  Låg · Normal · Hög
+  Modell                  ▸  ✓ pianissimo-sv-Q8_0
+                             kb-whisper-small-q5_0
+                             kb-whisper-medium-q5_0
+                             kb-whisper-large-q5_0
+                             ──────
+                             Välj fil…
+  Språk                   ▸  ✓ Svenska · Automatiskt
+  Avslutande mellanslag      (bock)
+  Ordlista: 12 termer…       (öppnar config.toml)
+─────────────────────────────
+  Pausa diktering            (bock)
+  Starta vid inloggning      (bock)
+─────────────────────────────
+  Kopiera auth-token
+  Öppna config.toml…
+  Visa logg…
+  Starta om Bridge
+  Avsluta PTT Bridge
+```
+
+- **Statusrader (bara visning):** om **Handset** är ansluten eller frånkopplad, Handsets IP, senaste batteriprocent (från `start.battery_pct`), laddad modell och senaste transkriberingslatens.
+- **Saknad Hjälpmedel-behörighet:** överst visas "⚠ Ge behörighet för Hjälpmedel…". Posten anropar `AXIsProcessTrustedWithOptions` med prompt och öppnar rätt panel i Systeminställningar. Behörigheten kontrolleras igen periodiskt tills den finns.
+
+### Inställningar
+
+| Meny | `config.toml`-nyckel | Värden | Default | Tillämpas |
+|---|---|---|---|---|
+| Förstärkning | `input_gain` | `"off"`, `"+6db"`, `"+12db"`, `"+18db"`, `"auto"` | `"off"` | Nästa **Dictation Session** |
+| Känslighet | `min_rms` | Låg `0.06` · Normal `0.04` · Hög `0.035` (eget värde i filen visas som "Eget (x)") | `0.04` | Nästa **Dictation Session** |
+| Modell | `model_path` | `.gguf`/`.bin` i modellmappen, eller valfri fil | Pianissimo | Efter laddning (hot-swap) |
+| Språk | `language` | `"sv"` · `"auto"` | `"sv"` | Nästa **Dictation Session** |
+| Avslutande mellanslag | `trailing_space` | `true`/`false` | `false` | Nästa **Dictation Session** |
+| Ordlista | `vocabulary` | Lista med egna termer, redigeras i `config.toml` | `[]` | Nästa **Dictation Session** |
+| Pausa diktering | *(sparas inte)* | – | av | Direkt |
+| Starta vid inloggning | *(`SMAppService`)* | – | på efter installation | Direkt |
+
+Nätverksinställningarna `bind_addr`, `port` och `auth_token` redigeras bara i `config.toml` och börjar gälla efter "Starta om Bridge".
+
+### **Input Gain** (mjukvaruförstärkning)
+- Förstärkningen läggs på i **Bridge**, på `f32`-PCM, **efter** **Silence Gate** och **före** transkriberingen. Tystnadsfiltret (`min_rms`) mäter alltså alltid den oförstärkta mikrofonnivån, så kalibreringen i [avsnitt 8](#8-verifierade-kalibreringsvärden-handset--bridge) gäller oavsett förstärkning. Att höja förstärkningen släpper därför aldrig igenom rumsbrus som tal; det är känsligheten som styr den saken.
+- Fasta steg: `+6 dB` (×2), `+12 dB` (×4) och `+18 dB` (×8). Proverna klipps hårt till `[-1.0, 1.0]`.
+- **Auto:** toppnormalisering av hela klippet till `-1 dBFS`, begränsad till högst `+24 dB` och aldrig under `0 dB` (Auto dämpar aldrig).
+- **Handset** påverkas inte: VU-metern och den analoga mikrofonförstärkningen i `ES8311` är oförändrade. Riktig mikrofonförstärkning på Handset (protokolltillägg och NVS) är en senare utökning och ingår inte i Fas 3.
+
+### Modellval & hot-swap
+- **Lista:** menyn listar `*.gguf` och `*.bin` i mappen där nuvarande `model_path` ligger (default `~/Library/Application Support/com.pais.handy/models/`), sorterade på namn. "Välj fil…" öppnar `NSOpenPanel`.
+- **Format:** `transcribe-cpp` 0.6 läser GGUF och whisper.cpp-`.bin` och känner av formatet på filhuvudet. Därför fungerar både `pianissimo-sv-Q8_0.gguf` (Parakeet) och `kb-whisper-*-q5_0.bin` (Whisper).
+- **Hot-swap:** den nya modellen laddas och förvärms (`0.5 s` tystnad) på en bakgrundstråd medan den gamla fortsätter att betjäna **Dictation Sessions**. När den nya är klar byts den in atomiskt mellan två sessioner och den gamla släpps. Vid fel behålls den gamla modellen, menyn visar felet och `model_path` skrivs inte.
+- **Handset** behöver inte meddelas. Modellnamnet i nästa `hello` (vid återanslutning) speglar den nya modellen.
+
+### Ordlista (egna termer)
+- `vocabulary = ["Klang", "StickS3", …]` skickas som `RunOptions::vocabulary` i prioritetsordning.
+- Stödet beror på modellen: Bridge frågar `model.supports(Feature::Vocabulary)` efter varje modellbyte. Om stöd saknas visas menyraden som "Ordlista: stöds inte av <modell>" (gråad) och listan skickas inte, så transcribe.cpp inte loggar varningar.
+
+### Pausa diktering
+När diktering är pausad stänger **Bridge** sin WebSocket-lyssnare och avregistrerar mDNS-tjänsten. **Handset** visar då *offline* (röd prick) genom sitt befintliga beteende, så det behövs ingen protokolländring. När pausen hävs öppnas lyssnaren och mDNS-annonseringen startar igen.
+
+### Konfiguration & persistens
+- `~/.config/ptt-m5-diktamen/config.toml` är fortfarande den enda sanningskällan. Ändringar från menyn skrivs tillbaka med `toml_edit`, så användarens kommentarer och ordning bevaras.
+- Bridge bevakar filen och laddar om när den ändras utifrån. Ogiltig TOML loggas, visas i menyn, och den senast giltiga konfigurationen fortsätter att gälla.
+- Saknas filen vid första start skapas den från defaultvärden med en slumpad `auth_token`. Menyn visar "Kopiera auth-token" så att token kan föras över till Handsets `secrets.h`.
+
+### Loggning
+Utan `launchd` finns ingen stdout-omdirigering, så appen skriver själv `tracing`-loggen till `~/Library/Logs/ptt-bridge.log` (samma sökväg som idag). Filen roteras vid `10 MB` och en tidigare fil behålls. "Visa logg…" öppnar filen i Console.app.
+
+### Installation, signering & start vid inloggning
+- **Installation:** `bridge/scripts/install-app.sh` bygger `--release`, sätter ihop `PTT Bridge.app` från `bridge/macos/Info.plist` och ikonen, signerar, kopierar till `/Applications` med `ditto`, stoppar och tar bort den gamla LaunchAgent (`launchctl bootout` + radera plisten) och startar appen.
+- **Signering:** med en fast identitet (`PTT_SIGN_IDENTITY`, t.ex. `Apple Development: …`) och ett stabilt bundle-ID. Då knyts Hjälpmedel-behörigheten till appens designated requirement och finns kvar efter ombyggnad. Ad hoc-signering (`-`) är tillåten men skriptet varnar för att behörigheten kan behöva ges på nytt efter varje bygge.
+- **Start vid inloggning:** `SMAppService.mainApp` (`register`/`unregister`) ersätter `launchd`-plisten. Bocken i menyn speglar `SMAppService.status`. Eftersom `KeepAlive` försvinner startar ett krascherat Bridge inte om automatiskt. Det är accepterat (se ADR-0001).
+- `bridge/launchd/` tas bort när appen är verifierad. Headless-läget kan fortfarande köras från terminalen.
+
+### Utanför Fas 3 (Bridge-appen)
+- Riktig mikrofonförstärkning på Handset (`ES8311` PGA) och **Chirp**-volym inställd från Bridge.
+- Inställningsfönster (SwiftUI eller AppKit); allt ryms i **Status Menu** och `config.toml`.
+- Notarisering och distribution till andra användare.
+- Smart-läge, Deep Sleep och IMU-väckning (fortfarande separata Fas 3-spår).
