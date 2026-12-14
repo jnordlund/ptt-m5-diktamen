@@ -120,7 +120,10 @@ impl Setting {
 pub fn write_setting(raw: &str, setting: &Setting) -> Result<String, SettingsError> {
     let mut doc: toml_edit::DocumentMut = raw.parse()?;
     let mut value = setting.toml_value();
-    match doc.get_mut(setting.key()).and_then(|item| item.as_value_mut()) {
+    match doc
+        .get_mut(setting.key())
+        .and_then(|item| item.as_value_mut())
+    {
         Some(existing) => {
             *value.decor_mut() = existing.decor().clone();
             *existing = value;
@@ -148,7 +151,7 @@ fn default_config_toml(auth_token: &str) -> String {
     doc.insert("auth_token", toml_edit::value(auth_token));
     let mut raw = String::from(
         "# ptt-bridge configuration, created automatically on first start.\n\
-         # Copy auth_token into the Handset's secrets.h (or use \"Kopiera auth-token\").\n\
+         # Copy auth_token into the Handset's secrets.h.\n\
          # bind_addr, port and auth_token take effect after restarting the Bridge.\n",
     );
     raw.push_str(&doc.to_string());
@@ -223,10 +226,6 @@ impl SettingsStore {
             file_lock: Mutex::new(()),
         };
         Ok((store, created))
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     pub fn live(&self) -> LiveConfig {
@@ -305,17 +304,18 @@ impl SettingsStore {
 
         // Watch the directory, not the file: editors often save by renaming
         // a temp file over the original, which would orphan a file watch.
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if let Ok(event) = res {
-                if event
-                    .paths
-                    .iter()
-                    .any(|p| p.file_name().map(|n| n.to_os_string()) == file_name)
-                {
-                    let _ = tx.send(());
+        let mut watcher =
+            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                if let Ok(event) = res {
+                    if event
+                        .paths
+                        .iter()
+                        .any(|p| p.file_name().map(|n| n.to_os_string()) == file_name)
+                    {
+                        let _ = tx.send(());
+                    }
                 }
-            }
-        })?;
+            })?;
         watcher.watch(&dir, RecursiveMode::NonRecursive)?;
 
         let weak = Arc::downgrade(store);

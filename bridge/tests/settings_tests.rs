@@ -52,7 +52,10 @@ fn write_setting_appends_missing_keys_with_toml_spelling() {
     assert!(out.contains("# Silence Gate threshold (calibrated, spec §8)\n"));
     assert!(out.contains("input_gain = \"+12db\"\n"), "{out}");
     assert!(out.contains("language = \"auto\"\n"), "{out}");
-    assert!(out.contains("vocabulary = [\"Klang\", \"StickS3\"]\n"), "{out}");
+    assert!(
+        out.contains("vocabulary = [\"Klang\", \"StickS3\"]\n"),
+        "{out}"
+    );
     assert!(out.contains("trailing_space = true\n"), "{out}");
 
     let cfg = Config::from_toml_str(&out).expect("still valid");
@@ -100,8 +103,14 @@ fn update_persists_to_disk_and_applies_to_live_config() {
     assert!((live.get().min_rms - 0.06).abs() < f32::EPSILON);
     assert!(live.get().trailing_space);
     let raw = std::fs::read_to_string(&path).unwrap();
-    assert!(raw.contains("min_rms = 0.06 # arm's length speech"), "{raw}");
-    assert!(raw.contains("auth_token = \"tok\" # shared with the Handset"), "{raw}");
+    assert!(
+        raw.contains("min_rms = 0.06 # arm's length speech"),
+        "{raw}"
+    );
+    assert!(
+        raw.contains("auth_token = \"tok\" # shared with the Handset"),
+        "{raw}"
+    );
 }
 
 #[test]
@@ -109,7 +118,10 @@ fn reload_applies_external_edits_and_keeps_last_valid_config_on_error() {
     let (_dir, path, store) = store_with(COMMENTED);
     let status = store.status();
 
-    write(&path, &COMMENTED.replace("min_rms = 0.04", "min_rms = 0.05"));
+    write(
+        &path,
+        &COMMENTED.replace("min_rms = 0.04", "min_rms = 0.05"),
+    );
     store.reload();
     assert!((store.current().min_rms - 0.05).abs() < f32::EPSILON);
     assert_eq!(status.borrow().error, None);
@@ -126,7 +138,11 @@ fn reload_applies_external_edits_and_keeps_last_valid_config_on_error() {
 
     write(&path, COMMENTED);
     store.reload();
-    assert_eq!(status.borrow().error, None, "fixing the file clears the error");
+    assert_eq!(
+        status.borrow().error,
+        None,
+        "fixing the file clears the error"
+    );
 }
 
 #[test]
@@ -145,7 +161,10 @@ fn network_settings_need_a_restart_and_are_not_applied_live() {
     store.reload();
     let cfg = store.current();
     assert_eq!(cfg.port, 8765, "port stays at the running value");
-    assert_eq!(cfg.auth_token, "tok", "auth_token stays at the running value");
+    assert_eq!(
+        cfg.auth_token, "tok",
+        "auth_token stays at the running value"
+    );
     assert!(cfg.trailing_space, "other keys still apply live");
     assert!(status.borrow().restart_required);
 
@@ -167,10 +186,16 @@ fn watcher_hot_reloads_external_edits() {
     let store = std::sync::Arc::new(store);
     let _watcher = SettingsStore::watch(&store).expect("watch");
 
-    write(&path, &COMMENTED.replace("min_rms = 0.04", "min_rms = 0.07"));
+    write(
+        &path,
+        &COMMENTED.replace("min_rms = 0.04", "min_rms = 0.07"),
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     while (store.current().min_rms - 0.07).abs() > f32::EPSILON {
-        assert!(Instant::now() < deadline, "watcher did not reload within 5 s");
+        assert!(
+            Instant::now() < deadline,
+            "watcher did not reload within 5 s"
+        );
         std::thread::sleep(Duration::from_millis(25));
     }
 }

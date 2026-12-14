@@ -12,7 +12,10 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{fmt, EnvFilter};
 
 #[derive(Debug, Parser)]
-#[command(name = "ptt-bridge", about = "Local macOS transcription Bridge for M5Stack StickS3")]
+#[command(
+    name = "ptt-bridge",
+    about = "Local macOS transcription Bridge for M5Stack StickS3"
+)]
 struct Cli {
     /// Path to config.toml (default: ~/.config/ptt-m5-diktamen/config.toml)
     #[arg(long)]

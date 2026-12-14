@@ -8,15 +8,30 @@ use tokio::sync::mpsc;
 /// Something the Status Menu may want to show.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BridgeEvent {
-    HandsetConnected { peer: SocketAddr },
-    HandsetDisconnected { peer: SocketAddr },
+    HandsetConnected {
+        peer: SocketAddr,
+    },
+    HandsetDisconnected {
+        peer: SocketAddr,
+    },
     /// Battery percentage reported in a Handset `start` message.
-    Battery { pct: u8 },
-    SessionStarted { session_id: u64 },
-    SessionFinished { session_id: u64, outcome: SessionOutcome },
-    ModelLoaded { name: String },
+    Battery {
+        pct: u8,
+    },
+    SessionStarted {
+        session_id: u64,
+    },
+    SessionFinished {
+        session_id: u64,
+        outcome: SessionOutcome,
+    },
+    ModelLoaded {
+        name: String,
+    },
     /// The Bridge could not start (model load, port in use, ...).
-    StartupFailed { message: String },
+    StartupFailed {
+        message: String,
+    },
     AccessibilityTrusted(bool),
     Settings(SettingsStatus),
 }
@@ -103,7 +118,10 @@ impl MenuAction {
 pub enum MenuEntry {
     /// Read-only text (rendered disabled).
     Info(String),
-    Action { title: String, action: MenuAction },
+    Action {
+        title: String,
+        action: MenuAction,
+    },
     Separator,
 }
 

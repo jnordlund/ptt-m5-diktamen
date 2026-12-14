@@ -84,7 +84,10 @@ fn parses_input_gain_vocabulary_and_auto_language() {
         assert_eq!(cfg.input_gain, expected);
         assert_eq!(cfg.input_gain.as_str(), raw);
         assert_eq!(cfg.language_hint(), None, "\"auto\" must mean autodetect");
-        assert_eq!(cfg.vocabulary, vec!["Klang".to_string(), "StickS3".to_string()]);
+        assert_eq!(
+            cfg.vocabulary,
+            vec!["Klang".to_string(), "StickS3".to_string()]
+        );
     }
 }
 

@@ -106,6 +106,7 @@ struct FakeTranscriber {
     default_response: String,
     delay: Duration,
     received_lengths: Arc<Mutex<Vec<usize>>>,
+    received_languages: Arc<Mutex<Vec<Option<String>>>>,
 }
 
 impl FakeTranscriber {
@@ -129,6 +130,7 @@ impl FakeTranscriber {
                 default_response: default_response.into(),
                 delay,
                 received_lengths: Arc::clone(&log),
+                received_languages: Arc::new(Mutex::new(Vec::new())),
             },
             log,
         )
@@ -141,6 +143,7 @@ impl FakeTranscriber {
             default_response: String::new(),
             delay: Duration::ZERO,
             received_lengths: Arc::new(Mutex::new(Vec::new())),
+            received_languages: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -150,11 +153,19 @@ impl Transcriber for FakeTranscriber {
         &self.model_name
     }
 
-    fn transcribe(&self, pcm_f32: &[f32]) -> Result<String, TranscribeError> {
+    fn transcribe(
+        &self,
+        pcm_f32: &[f32],
+        language: Option<&str>,
+    ) -> Result<String, TranscribeError> {
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
         }
         self.received_lengths.lock().unwrap().push(pcm_f32.len());
+        self.received_languages
+            .lock()
+            .unwrap()
+            .push(language.map(str::to_string));
         match self.responses.lock().unwrap().pop_front() {
             Some(Ok(text)) => Ok(text),
             Some(Err(msg)) => Err(TranscribeError::Inference(msg)),
@@ -212,7 +223,10 @@ async fn connect_handset(addr: SocketAddr) -> (HandsetWs, serde_json::Value) {
 
 async fn stream_dictation_session(ws: &mut HandsetWs, session_id: u64, pcm: &[u8]) {
     ws.send(Message::Text(
-        format!(r#"{{"type":"start","session_id":{session_id},"sample_rate":16000,"battery_pct":84}}"#).into(),
+        format!(
+            r#"{{"type":"start","session_id":{session_id},"sample_rate":16000,"battery_pct":84}}"#
+        )
+        .into(),
     ))
     .await
     .unwrap();
@@ -518,8 +532,14 @@ async fn enter_message_is_serialized_after_pending_dictation_paste() {
 
     // Give the serialized worker a moment to finish the queued Enter job.
     tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(*events.lock().unwrap(), vec!["paste:Skicka detta.", "enter"]);
-    assert!(!overlap.load(Ordering::SeqCst), "paste and enter must not overlap");
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec!["paste:Skicka detta.", "enter"]
+    );
+    assert!(
+        !overlap.load(Ordering::SeqCst),
+        "paste and enter must not overlap"
+    );
 
     handle.shutdown().await;
 }
@@ -562,6 +582,7 @@ async fn worker_reads_live_settings_per_dictation_session() {
     let (store, _) = SettingsStore::load_or_create(&path).unwrap();
 
     let (fake, _) = FakeTranscriber::new("fake-pianissimo", "Hej.");
+    let languages = Arc::clone(&fake.received_languages);
     let (paster, pasted) = FakePaster::new();
     let bridge = Bridge::bind(store.live(), Arc::new(fake), Arc::new(paster))
         .await
@@ -578,13 +599,22 @@ async fn worker_reads_live_settings_per_dictation_session() {
     stream_dictation_session(&mut ws, 2, &pcm).await;
     assert_eq!(recv_json(&mut ws).await["type"], "result");
 
-    store.update(Setting::MinRms(0.9)).unwrap();
+    store.update(Setting::Language("auto".into())).unwrap();
     stream_dictation_session(&mut ws, 3, &pcm).await;
+    assert_eq!(recv_json(&mut ws).await["type"], "result");
+
+    store.update(Setting::MinRms(0.9)).unwrap();
+    stream_dictation_session(&mut ws, 4, &pcm).await;
     let reply = recv_json(&mut ws).await;
     assert_eq!(reply["type"], "empty");
     assert_eq!(reply["reason"], "silence");
 
-    assert_eq!(*pasted.lock().unwrap(), vec!["Hej.", "Hej. "]);
+    assert_eq!(*pasted.lock().unwrap(), vec!["Hej.", "Hej. ", "Hej. "]);
+    assert_eq!(
+        *languages.lock().unwrap(),
+        vec![Some("sv".to_string()), Some("sv".to_string()), None],
+        "language is read per Dictation Session; \"auto\" means autodetect"
+    );
     handle.shutdown().await;
 }
 
@@ -614,7 +644,10 @@ async fn emits_status_events_for_handset_and_dictation_sessions() {
     assert!(peer.ip().is_loopback());
 
     stream_dictation_session(&mut ws, 5, &synth_sine_pcm_i16(8_000, 8_000)).await;
-    assert_eq!(next_event(&mut events).await, BridgeEvent::Battery { pct: 84 });
+    assert_eq!(
+        next_event(&mut events).await,
+        BridgeEvent::Battery { pct: 84 }
+    );
     assert_eq!(
         next_event(&mut events).await,
         BridgeEvent::SessionStarted { session_id: 5 }
@@ -629,7 +662,10 @@ async fn emits_status_events_for_handset_and_dictation_sessions() {
     assert_eq!(recv_json(&mut ws).await["type"], "result");
 
     stream_dictation_session(&mut ws, 6, &synth_sine_pcm_i16(100, 8_000)).await;
-    assert_eq!(next_event(&mut events).await, BridgeEvent::Battery { pct: 84 });
+    assert_eq!(
+        next_event(&mut events).await,
+        BridgeEvent::Battery { pct: 84 }
+    );
     assert_eq!(
         next_event(&mut events).await,
         BridgeEvent::SessionStarted { session_id: 6 }

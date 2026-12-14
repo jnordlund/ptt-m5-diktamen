@@ -15,12 +15,16 @@ pub enum TranscribeError {
 
 pub trait Transcriber: Send + Sync {
     fn model_name(&self) -> &str;
-    fn transcribe(&self, pcm_f32: &[f32]) -> Result<String, TranscribeError>;
+    /// `language` is an ISO hint (e.g. `"sv"`), or `None` to autodetect.
+    fn transcribe(
+        &self,
+        pcm_f32: &[f32],
+        language: Option<&str>,
+    ) -> Result<String, TranscribeError>;
 }
 
 pub struct PianissimoTranscriber {
     model_name: String,
-    language: Option<String>,
     _model: Model,
     session: Mutex<Session>,
 }
@@ -43,10 +47,7 @@ impl PianissimoTranscriber {
             path: path_str,
             message: err.to_string(),
         })?;
-        info!(
-            "Loaded {model_name} in {} ms",
-            t0.elapsed().as_millis()
-        );
+        info!("Loaded {model_name} in {} ms", t0.elapsed().as_millis());
 
         let warmup_pcm = vec![0.0f32; 8_000]; // 0.5 s @ 16 kHz
         let opts = RunOptions {
@@ -64,7 +65,6 @@ impl PianissimoTranscriber {
 
         Ok(Self {
             model_name,
-            language: config.language_hint().map(str::to_string),
             _model: model,
             session: Mutex::new(session),
         })
@@ -76,13 +76,17 @@ impl Transcriber for PianissimoTranscriber {
         &self.model_name
     }
 
-    fn transcribe(&self, pcm_f32: &[f32]) -> Result<String, TranscribeError> {
+    fn transcribe(
+        &self,
+        pcm_f32: &[f32],
+        language: Option<&str>,
+    ) -> Result<String, TranscribeError> {
         let mut session = self
             .session
             .lock()
             .map_err(|err| TranscribeError::Inference(format!("session lock poisoned: {err}")))?;
         let opts = RunOptions {
-            language: self.language.clone(),
+            language: language.map(str::to_string),
             ..Default::default()
         };
         let result = session
