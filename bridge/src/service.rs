@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 pub type ServiceError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -23,6 +23,7 @@ pub const ACCESSIBILITY_POLL: Duration = Duration::from_secs(5);
 pub struct RunningBridge {
     store: Arc<SettingsStore>,
     events: Option<mpsc::UnboundedSender<BridgeEvent>>,
+    sink: EventSink,
     paster: Arc<dyn Paster>,
     models: ModelManager,
     /// `None` while dictation is paused.
@@ -35,10 +36,12 @@ struct Listener {
 }
 
 impl Listener {
-    /// Withdraw mDNS first so the Handset stops finding us, then close the listener.
-    async fn shutdown(self) {
+    /// Withdraw mDNS first so the Handset stops finding us, then close the
+    /// listener. The returned handle finishes once queued Dictation Sessions
+    /// are done.
+    fn close(self) -> BridgeHandle {
         self.mdns.shutdown();
-        self.handle.shutdown().await;
+        self.handle
     }
 }
 
@@ -64,12 +67,13 @@ impl RunningBridge {
             config.model_path.clone(),
             Arc::clone(store),
             loader,
-            sink,
+            sink.clone(),
         );
 
         let mut bridge = Self {
             store: Arc::clone(store),
             events,
+            sink,
             paster: default_paster(Duration::from_millis(config.restore_delay_ms)),
             models,
             listener: None,
@@ -102,35 +106,41 @@ impl RunningBridge {
         &self.models
     }
 
-    pub fn is_paused(&self) -> bool {
-        self.listener.is_none()
-    }
-
-    /// Pause: close the listener and withdraw mDNS, so the Handset shows
-    /// offline. Resume: bind and advertise again. The model stays loaded.
-    pub async fn set_paused(&mut self, paused: bool) -> Result<(), ServiceError> {
-        if paused == self.is_paused() {
-            return Ok(());
-        }
-        if paused {
-            if let Some(listener) = self.listener.take() {
+    /// Pause: withdraw mDNS and close the listener, so the Handset shows
+    /// offline; a Dictation Session already queued still finishes. Resume:
+    /// bind and advertise again. The model stays loaded either way.
+    pub async fn set_paused(&mut self, paused: bool) {
+        match (paused, self.listener.take()) {
+            (true, Some(listener)) => {
                 info!("Pausing dictation");
-                listener.shutdown().await;
+                let handle = listener.close();
+                self.sink.emit(BridgeEvent::Paused(true));
+                handle.shutdown().await;
             }
-        } else {
-            info!("Resuming dictation");
-            self.listener = Some(self.listen().await?);
+            (false, None) => {
+                info!("Resuming dictation");
+                match self.listen().await {
+                    Ok(listener) => {
+                        self.listener = Some(listener);
+                        self.sink.emit(BridgeEvent::Paused(false));
+                    }
+                    Err(err) => {
+                        error!("Could not resume dictation: {err}");
+                        self.sink.emit(BridgeEvent::ResumeFailed {
+                            message: err.to_string(),
+                        });
+                    }
+                }
+            }
+            // Already in the requested state.
+            (_, listener) => self.listener = listener,
         }
-        if let Some(tx) = &self.events {
-            let _ = tx.send(BridgeEvent::Paused(paused));
-        }
-        Ok(())
     }
 
     pub async fn shutdown(self) {
         drop(self.models);
         if let Some(listener) = self.listener {
-            listener.shutdown().await;
+            listener.close().shutdown().await;
         }
     }
 }

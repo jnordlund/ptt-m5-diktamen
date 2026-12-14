@@ -27,6 +27,14 @@ fn ready_model() -> StatusModel {
     m
 }
 
+fn loading(path: &str) -> BridgeEvent {
+    let path = PathBuf::from(path);
+    BridgeEvent::ModelLoading {
+        name: path.file_stem().unwrap().to_string_lossy().into_owned(),
+        path,
+    }
+}
+
 fn config(extra: &str) -> Config {
     Config::from_toml_str(&format!("auth_token = \"tok\"\n{extra}")).unwrap()
 }
@@ -276,9 +284,7 @@ fn restart_hint_and_fixed_actions_without_settings() {
 #[test]
 fn model_hot_swap_shows_loading_then_the_new_model() {
     let mut m = ready_model();
-    m.apply(&BridgeEvent::ModelLoading {
-        name: "kb-whisper-small-q5_0".into(),
-    });
+    m.apply(&loading(WHISPER));
     assert_eq!(m.icon(), StatusIcon::LoadingModel);
     assert_eq!(
         info_rows(&m.menu(None))[1],
@@ -312,9 +318,7 @@ fn model_hot_swap_shows_loading_then_the_new_model() {
 #[test]
 fn failed_model_swap_needs_attention_until_the_next_attempt() {
     let mut m = ready_model();
-    m.apply(&BridgeEvent::ModelLoading {
-        name: "notes".into(),
-    });
+    m.apply(&loading("/models/notes.bin"));
     m.apply(&BridgeEvent::ModelLoadFailed {
         name: "notes".into(),
         path: "/models/notes.bin".into(),
@@ -328,9 +332,7 @@ fn failed_model_swap_needs_attention_until_the_next_attempt() {
     );
     assert!(rows.contains(&"Modell: pianissimo-sv-Q8_0".to_string()));
 
-    m.apply(&BridgeEvent::ModelLoading {
-        name: "kb-whisper-small-q5_0".into(),
-    });
+    m.apply(&loading(WHISPER));
     assert_eq!(m.icon(), StatusIcon::LoadingModel);
     assert!(!info_rows(&m.menu(None)).iter().any(|r| r.starts_with('⚠')));
 }
@@ -527,9 +529,7 @@ fn model_submenu_lists_models_checks_the_active_one_and_offers_a_file_picker() {
         Some(MenuAction::ChooseModelFile)
     );
 
-    m.apply(&BridgeEvent::ModelLoading {
-        name: "kb-whisper-small-q5_0".into(),
-    });
+    m.apply(&loading(WHISPER));
     let entries = menu_with(&m, &config(""));
     assert_eq!(
         summary(submenu(&entries, "Modell")),
@@ -556,12 +556,61 @@ fn model_submenu_lists_models_checks_the_active_one_and_offers_a_file_picker() {
 #[test]
 fn a_model_loading_from_outside_the_list_gets_its_own_row() {
     let mut m = ready_model();
-    m.apply(&BridgeEvent::ModelLoading {
-        name: "custom".into(),
-    });
+    m.apply(&loading("/elsewhere/custom.gguf"));
     let entries = menu_with(&m, &config(""));
     assert_eq!(
         summary(submenu(&entries, "Modell"))[0],
         s("Laddar custom…", false, false)
     );
+}
+
+#[test]
+fn loading_row_matches_the_model_file_not_just_its_name() {
+    let mut m = ready_model();
+    m.apply(&loading("/models/twin.bin"));
+    let models = vec![
+        ModelEntry {
+            name: "twin".into(),
+            path: "/models/twin.bin".into(),
+            active: false,
+        },
+        ModelEntry {
+            name: "twin".into(),
+            path: "/models/twin.gguf".into(),
+            active: false,
+        },
+    ];
+    let cfg = config("");
+    let entries = m.menu(Some(MenuSettings {
+        config: &cfg,
+        models: &models,
+    }));
+    assert_eq!(
+        summary(submenu(&entries, "Modell")),
+        vec![
+            s("Laddar twin…", false, false),
+            s("twin", false, true),
+            s("Välj fil…", false, true),
+        ]
+    );
+}
+
+#[test]
+fn failed_resume_needs_attention_until_pause_changes_again() {
+    let mut m = ready_model();
+    m.apply(&BridgeEvent::Paused(true));
+    m.apply(&BridgeEvent::ResumeFailed {
+        message: "Address already in use (os error 48)".into(),
+    });
+    assert_eq!(m.icon(), StatusIcon::NeedsAttention);
+    let rows = info_rows(&m.menu(None));
+    assert_eq!(
+        rows[0],
+        "⚠ Kunde inte återuppta diktering: Address already in use (os error 48)"
+    );
+    assert!(m.startup_error.is_none(), "not a startup failure");
+
+    m.apply(&BridgeEvent::Paused(false));
+    assert_eq!(m.icon(), StatusIcon::Ready);
+    assert!(!info_rows(&m.menu(None)).iter().any(|r| r.starts_with('⚠')));
 }

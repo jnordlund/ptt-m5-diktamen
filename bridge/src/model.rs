@@ -73,6 +73,11 @@ pub fn list_models(dir: &Path, active: &Path) -> std::io::Result<Vec<ModelEntry>
     Ok(models)
 }
 
+/// The models in the folder of `active`, with `active` marked.
+pub fn models_next_to(active: &Path) -> std::io::Result<Vec<ModelEntry>> {
+    list_models(active.parent().unwrap_or(Path::new(".")), active)
+}
+
 fn is_model_file(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -137,13 +142,6 @@ impl ModelManager {
     pub fn swap_model(&self, path: impl Into<PathBuf>) {
         self.request_tx.send_replace(path.into());
     }
-
-    /// Models next to the active one, for the Status Menu.
-    pub fn list_models(&self) -> std::io::Result<Vec<ModelEntry>> {
-        let active = self.active_path();
-        let dir = active.parent().unwrap_or(Path::new("."));
-        list_models(dir, &active)
-    }
 }
 
 impl Drop for ModelManager {
@@ -179,6 +177,7 @@ impl Swapper {
 
             self.events.emit(BridgeEvent::ModelLoading {
                 name: model_name_of(&path),
+                path: path.clone(),
             });
             announced_loading = true;
             info!("Loading model {} in the background", path.display());
