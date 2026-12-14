@@ -12,6 +12,7 @@
 #include "loop_profiler.h"
 #include "mutex_guard.h"
 #include "net.h"
+#include "power_manager.h"
 #include "session_controller.h"
 #include "ui.h"
 #include "ui_logic.h"
@@ -69,6 +70,7 @@ std::unique_ptr<ptt::SessionController> g_controller;
 std::unique_ptr<ptt::HandsetAudio> g_audio;
 std::unique_ptr<ptt::BridgeLink> g_bridge_link;
 ptt::HandsetUi g_ui;
+ptt::PowerManager g_power;
 ptt::BacklightController g_backlight(ptt::config::kIdleBacklightTimeoutMs,
                                      ptt::config::kWakeDisplayDurationMs);
 bool g_btn_b_woke_screen = false;
@@ -91,19 +93,41 @@ uint32_t g_last_diag_ms = 0;
 ptt::diag::LoopProfiler g_loop_profiler;
 
 // Prints per-task CPU share (IDLE0/IDLE1 high = low load), CPU clock and die temperature.
+// Light sleep drops USB while asleep, so also dump once shortly after a button wakes the
+// handset and the Serial/JTAG link has re-enumerated.
+uint32_t g_diag_after_wake_ms = 0;
+bool g_diag_after_wake_pending = false;
+
 void log_power_diagnostics(uint32_t now_ms) {
-    if (static_cast<uint32_t>(now_ms - g_last_diag_ms) < ptt::config::kPowerDiagIntervalMs) {
+    const bool wake_dump_due =
+        g_diag_after_wake_pending && static_cast<int32_t>(now_ms - g_diag_after_wake_ms) >= 0;
+    if (!wake_dump_due &&
+        static_cast<uint32_t>(now_ms - g_last_diag_ms) < ptt::config::kPowerDiagIntervalMs) {
         return;
     }
+    g_diag_after_wake_pending = false;
     g_loop_profiler.report_and_reset(now_ms - g_last_diag_ms);
     g_last_diag_ms = now_ms;
     static char stats[1536];
     vTaskGetRunTimeStats(stats);
-    Serial.printf("--- [diag] CPU %u MHz, chip %.1f C, free heap %u ---\n%s",
+    Serial.printf("--- [diag] CPU %u MHz, chip %.1f C, free heap %u, sleep allowed %d, VBUS %d mV ---\n%s",
                   static_cast<unsigned>(getCpuFrequencyMhz()),
                   static_cast<double>(temperatureRead()),
                   static_cast<unsigned>(ESP.getFreeHeap()),
+                  g_power.sleep_allowed() ? 1 : 0,
+                  static_cast<int>(g_power.last_vbus_mv()),
                   stats);
+#if CONFIG_PM_PROFILING
+    // Cumulative time per power mode since boot (LIGHT_SLEEP row = auto light sleep).
+    char* pm_buf = nullptr;
+    size_t pm_len = 0;
+    if (FILE* pm_out = open_memstream(&pm_buf, &pm_len); pm_out != nullptr) {
+        esp_pm_dump_locks(pm_out);
+        fclose(pm_out);
+        Serial.print(pm_buf);
+        free(pm_buf);
+    }
+#endif
 }
 #endif
 
@@ -149,6 +173,7 @@ void setup() {
         return;
     }
 
+    g_power.begin(ptt::config::kCpuFrequencyMhz);
     g_boot_ok = true;
 }
 
@@ -164,6 +189,13 @@ void loop() {
     PTT_PROF(mark(ptt::diag::LoopSection::Update));
 
     if (M5.BtnA.wasPressed() || M5.BtnB.wasPressed()) {
+#if PTT_POWER_DIAG
+        if (g_power.sleep_allowed()) {
+            g_diag_after_wake_pending = true;
+            g_diag_after_wake_ms = now_ms + 3000;
+        }
+#endif
+        g_power.wake();
         g_bridge_link->nudge();
     }
 
@@ -331,9 +363,30 @@ void loop() {
     }
     PTT_PROF(mark(ptt::diag::LoopSection::Chirp));
 
-    // Screen asleep and no audio in flight: poll buttons at 50 Hz instead of 200 Hz.
+    // Screen asleep and no audio in flight: poll buttons at 20 Hz instead of 200 Hz.
     const bool deep_idle = !g_backlight.is_awake() && !g_audio->is_capturing();
     PTT_PROF(end_iteration(deep_idle));
+
+    // Allow DFS + auto light sleep only while fully idle and not attached to a computer.
+    ptt::LightSleepInputs sleep_inputs{};
+    sleep_inputs.screen_awake = g_backlight.is_awake();
+    sleep_inputs.audio_active =
+        g_audio->is_capturing() || M5.Mic.isRunning() || M5.Speaker.isRunning();
+    if (ptt::MutexGuard lock(g_state_mutex); lock) {
+        sleep_inputs.session_quiescent = g_controller->is_quiescent();
+    }
+    sleep_inputs.external_power = g_power.external_power_present(millis());
+#if PTT_POWER_DIAG
+    const bool was_sleep_allowed = g_power.sleep_allowed();
+#endif
+    g_power.update(sleep_inputs);
+#if PTT_POWER_DIAG
+    // Plugging USB back in (or any other wake) re-enables the link: dump residency soon after.
+    if (was_sleep_allowed && !g_power.sleep_allowed()) {
+        g_diag_after_wake_pending = true;
+        g_diag_after_wake_ms = millis() + 3000;
+    }
+#endif
 
 #if PTT_POWER_DIAG
     log_power_diagnostics(millis());

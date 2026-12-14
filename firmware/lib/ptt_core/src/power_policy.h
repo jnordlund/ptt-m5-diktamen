@@ -23,6 +23,20 @@ private:
     uint32_t idle_since_ms_ = 0;
 };
 
+struct LightSleepInputs {
+    bool screen_awake = true;
+    bool audio_active = true;      // Mic capture or Chirp playback
+    bool session_quiescent = false; // SessionController::is_quiescent()
+    bool external_power = true;    // USB-C VBUS present (computer or charger)
+};
+
+// Automatic light sleep (and CPU/APB down-clocking) is only used on battery while the
+// handset is fully idle. The display SPI, I2S audio and PMIC I2C need a fixed APB clock,
+// and light sleep powers down the USB Serial/JTAG PHY: a sleeping handset plugged into a
+// computer could not enumerate, so flashing and logs would need a manual reset. Any VBUS
+// (computer or charger) therefore keeps the chip awake; on USB power the savings do not matter.
+bool allow_light_sleep(const LightSleepInputs& in);
+
 // Turns the Wi-Fi radio fully off after a long stretch without user activity, and back on
 // at the next button press. Dictation still works from sleep: audio buffers in PSRAM
 // while Wi-Fi and the Bridge link come back.

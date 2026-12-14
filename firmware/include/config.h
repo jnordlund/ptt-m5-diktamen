@@ -40,13 +40,13 @@ inline constexpr uint32_t kWsHeartbeatTimeoutMs = 3000;
 inline constexpr uint8_t kWsHeartbeatDisconnectCount = 2;
 inline constexpr uint32_t kWsReconnectIntervalMs = 2000;
 inline constexpr uint32_t kWifiModemSleepGraceMs = 2000;
-inline constexpr uint32_t kWifiModemSleepIdleTickMs = 10;
+inline constexpr uint32_t kWifiModemSleepIdleTickMs = 50; // net task tick in modem sleep; long enough for light sleep
 
 // Power budget: CPU clock, task cadence, and retry backoff when Wi-Fi/Bridge are absent.
 inline constexpr uint32_t kCpuFrequencyMhz = 80;           // 240 MHz default runs hot for no gain
 inline constexpr uint32_t kNetActiveTickMs = 5;            // net task tick while radio is awake
 inline constexpr uint32_t kMainLoopActiveTickMs = 5;       // main loop while screen on / audio busy
-inline constexpr uint32_t kMainLoopIdleTickMs = 20;        // main loop while screen asleep & idle
+inline constexpr uint32_t kMainLoopIdleTickMs = 50;        // main loop while screen asleep & idle (lets light sleep last)
 inline constexpr uint32_t kRediscoveryBackoffMaxMs = 30000; // Bridge mDNS retry cap (starts at kWsReconnectIntervalMs)
 inline constexpr uint32_t kWifiRetryInitialMs = 1000;
 inline constexpr uint32_t kWifiRetryBackoffMaxMs = 60000;

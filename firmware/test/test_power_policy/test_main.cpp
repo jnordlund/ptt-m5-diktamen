@@ -46,6 +46,34 @@ void test_wifi_power_policy_enters_min_modem_sleep_after_idle_grace_and_wakes_im
                       policy.evaluate(false, false, 28000));
 }
 
+void test_light_sleep_only_when_fully_idle_on_battery() {
+    ptt::LightSleepInputs idle{};
+    idle.screen_awake = false;
+    idle.audio_active = false;
+    idle.session_quiescent = true;
+    idle.external_power = false;
+    TEST_ASSERT_TRUE(ptt::allow_light_sleep(idle));
+
+    auto screen_on = idle;
+    screen_on.screen_awake = true;
+    TEST_ASSERT_FALSE(ptt::allow_light_sleep(screen_on));
+
+    auto audio = idle;
+    audio.audio_active = true;
+    TEST_ASSERT_FALSE(ptt::allow_light_sleep(audio));
+
+    auto session = idle;
+    session.session_quiescent = false;
+    TEST_ASSERT_FALSE(ptt::allow_light_sleep(session));
+
+    auto usb_power = idle; // computer or charger on USB-C
+    usb_power.external_power = true;
+    TEST_ASSERT_FALSE(ptt::allow_light_sleep(usb_power));
+
+    // Default-constructed inputs are the safe, awake state
+    TEST_ASSERT_FALSE(ptt::allow_light_sleep(ptt::LightSleepInputs{}));
+}
+
 void test_radio_sleep_policy_sleeps_after_idle_and_wakes_on_activity() {
     ptt::RadioSleepPolicy policy(/*sleep_after_idle_ms=*/60000);
 
@@ -118,6 +146,7 @@ void test_session_rms_tracker_matches_bridge_normalized_rms_across_chunks() {
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_wifi_power_policy_enters_min_modem_sleep_after_idle_grace_and_wakes_immediately);
+    RUN_TEST(test_light_sleep_only_when_fully_idle_on_battery);
     RUN_TEST(test_radio_sleep_policy_sleeps_after_idle_and_wakes_on_activity);
     RUN_TEST(test_radio_sleep_policy_handles_millis_wraparound);
     RUN_TEST(test_reconnect_backoff_doubles_to_cap_and_resets);
