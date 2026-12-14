@@ -218,7 +218,7 @@ void test_disconnect_over_10s_after_stop_discards_buffered_session() {
     TEST_ASSERT_EQUAL_UINT32(0, ring.available());
     const auto err_snap = ctrl.ui_snapshot(12000);
     TEST_ASSERT_EQUAL(ptt::UiPhase::Error, err_snap.phase);
-    TEST_ASSERT_EQUAL_STRING("Ingen kontakt", err_snap.text.c_str());
+    TEST_ASSERT_EQUAL_STRING("No connection", err_snap.text.c_str());
 
     // Later reconnect must NOT flush stale audio
     ctrl.on_bridge_event(make_hello_event(), 15000);
@@ -332,7 +332,7 @@ void test_bridge_empty_and_mid_session_disconnect_surface_clean_states() {
     empty.empty_reason = ptt::EmptyReason::Silence;
     ctrl.on_bridge_event(empty, 250);
     TEST_ASSERT_EQUAL(ptt::UiPhase::Empty, ctrl.ui_snapshot(250).phase);
-    TEST_ASSERT_EQUAL_STRING("Tystnad", ctrl.ui_snapshot(250).text.c_str());
+    TEST_ASSERT_EQUAL_STRING("Silence", ctrl.ui_snapshot(250).text.c_str());
 
     // Session 2 disconnects mid-stream after start was sent -> aborts cleanly
     ctrl.on_button_a_down(500, 80, ring);
@@ -343,7 +343,7 @@ void test_bridge_empty_and_mid_session_disconnect_surface_clean_states() {
     TEST_ASSERT_FALSE(ctrl.is_capturing());
     TEST_ASSERT_EQUAL_UINT32(0, ring.available());
     TEST_ASSERT_EQUAL(ptt::UiPhase::Error, ctrl.ui_snapshot(600).phase);
-    TEST_ASSERT_EQUAL_STRING("Ingen kontakt", ctrl.ui_snapshot(600).text.c_str());
+    TEST_ASSERT_EQUAL_STRING("No connection", ctrl.ui_snapshot(600).text.c_str());
 }
 
 void test_button_b_mid_session_cancels_discards_audio_sends_cancel_and_locks_btn_a() {
@@ -372,7 +372,7 @@ void test_button_b_mid_session_cancels_discards_audio_sends_cancel_and_locks_btn
 
     const auto cancel_snap = ctrl.ui_snapshot(1100);
     TEST_ASSERT_EQUAL(ptt::UiPhase::Cancelled, cancel_snap.phase);
-    TEST_ASSERT_EQUAL_STRING("Avbruten", cancel_snap.text.c_str());
+    TEST_ASSERT_EQUAL_STRING("Cancelled", cancel_snap.text.c_str());
 
     // Core 0 sends cancel frame (and never sends stop or discarded PCM)
     const auto cancel_action = ctrl.next_outbound(1100, ring);
