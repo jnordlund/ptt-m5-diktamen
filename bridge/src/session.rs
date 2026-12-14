@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::gain::apply_input_gain;
 use crate::paster::Paster;
 use crate::protocol::{BridgeMessage, EmptyReason, ErrorCode, EXPECTED_SAMPLE_RATE};
 use crate::settings::LiveConfig;
@@ -95,7 +96,7 @@ fn process_dictation_session(
     transcriber: &dyn Transcriber,
     paster: &dyn Paster,
 ) -> BridgeMessage {
-    let pcm_f32 = pcm_i16_le_to_f32(pcm_bytes);
+    let mut pcm_f32 = pcm_i16_le_to_f32(pcm_bytes);
     let min_samples = (EXPECTED_SAMPLE_RATE as u64 * config.min_duration_ms / 1_000) as usize;
     if pcm_f32.len() < min_samples {
         return BridgeMessage::Empty {
@@ -111,6 +112,9 @@ fn process_dictation_session(
             reason: EmptyReason::Silence,
         };
     }
+
+    // After the gate, so `min_rms` keeps measuring the raw microphone level.
+    apply_input_gain(&mut pcm_f32, config.input_gain);
 
     let started = Instant::now();
     match transcriber.transcribe(&pcm_f32, config.language_hint()) {
