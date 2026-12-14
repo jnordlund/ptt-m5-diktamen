@@ -202,7 +202,12 @@ async fn failed_load_keeps_the_old_model_and_does_not_persist() {
     manager.swap_model(&broken);
     assert_eq!(next_event(&mut f.events).await, loading("broken"));
     match next_event(&mut f.events).await {
-        BridgeEvent::ModelLoadFailed { path, message } => {
+        BridgeEvent::ModelLoadFailed {
+            name,
+            path,
+            message,
+        } => {
+            assert_eq!(name, "broken");
             assert_eq!(path, broken);
             assert!(message.contains("not a model"), "{message}");
         }

@@ -38,10 +38,7 @@ impl RunningBridge {
         let model_path = config.model_path.clone();
         let load = Arc::clone(&loader);
         let transcriber = tokio::task::spawn_blocking(move || load(&model_path)).await??;
-        sink.emit(BridgeEvent::ModelLoaded {
-            name: transcriber.model_name().to_string(),
-            vocabulary_supported: transcriber.supports_vocabulary(),
-        });
+        sink.emit(BridgeEvent::model_loaded(transcriber.as_ref()));
         let models = ModelManager::start(
             transcriber,
             config.model_path.clone(),

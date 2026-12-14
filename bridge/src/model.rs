@@ -128,10 +128,7 @@ impl ModelManager {
 
     /// The file the serving model was loaded from.
     pub fn active_path(&self) -> PathBuf {
-        self.active_path
-            .lock()
-            .expect("active path poisoned")
-            .clone()
+        read_path(&self.active_path)
     }
 
     /// Ask for `path` to be loaded and swapped in. Returns at once; progress
@@ -207,6 +204,7 @@ impl Swapper {
                 Err(err) => {
                     warn!("Keeping {}: {err}", self.active().display());
                     self.events.emit(BridgeEvent::ModelLoadFailed {
+                        name: model_name_of(&path),
                         path,
                         message: err.to_string(),
                     });
@@ -216,10 +214,7 @@ impl Swapper {
     }
 
     fn active(&self) -> PathBuf {
-        self.active_path
-            .lock()
-            .expect("active path poisoned")
-            .clone()
+        read_path(&self.active_path)
     }
 
     fn activate(&self, path: PathBuf, transcriber: Arc<dyn Transcriber>) {
@@ -236,11 +231,13 @@ impl Swapper {
 
     fn announce_loaded(&self) {
         let transcriber = self.slot.get();
-        self.events.emit(BridgeEvent::ModelLoaded {
-            name: transcriber.model_name().to_string(),
-            vocabulary_supported: transcriber.supports_vocabulary(),
-        });
+        self.events
+            .emit(BridgeEvent::model_loaded(transcriber.as_ref()));
     }
+}
+
+fn read_path(path: &Mutex<PathBuf>) -> PathBuf {
+    path.lock().expect("active path poisoned").clone()
 }
 
 /// Request a swap whenever `model_path` in the live settings changes.
