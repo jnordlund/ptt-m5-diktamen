@@ -7,9 +7,14 @@ auth_token = "replace-with-a-random-secret-token"
 
 model_path = "/Users/jnordlund/Library/Application Support/com.pais.handy/models/pianissimo-sv-Q8_0.gguf"
 language = "sv"            # "auto" lets the model detect the language
+# Custom terms, in priority order. Used only by models that support a vocabulary.
+vocabulary = []
 
 min_duration_ms = 250
-min_rms = 0.04
+min_rms = 0.04             # Silence Gate: measured on the unamplified clip
+# Input Gain, applied after the Silence Gate:
+# "off", "+6db", "+12db", "+18db", or "auto" (normalize peak to -1 dBFS, max +24 dB)
+input_gain = "off"
 max_duration_s = 60
 
 restore_delay_ms = 150

@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 pub mod app;
 pub mod config;
+pub mod gain;
 pub mod logging;
 pub mod mdns;
 pub mod paster;

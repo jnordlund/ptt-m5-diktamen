@@ -1,5 +1,5 @@
 use futures_util::{SinkExt, StreamExt};
-use ptt_bridge::config::Config;
+use ptt_bridge::config::{Config, InputGain};
 use ptt_bridge::paster::{PasteError, Paster};
 use ptt_bridge::protocol::EmptyReason;
 use ptt_bridge::settings::{Setting, SettingsStore};
@@ -107,6 +107,7 @@ struct FakeTranscriber {
     delay: Duration,
     received_lengths: Arc<Mutex<Vec<usize>>>,
     received_languages: Arc<Mutex<Vec<Option<String>>>>,
+    received_peaks: Arc<Mutex<Vec<f32>>>,
 }
 
 impl FakeTranscriber {
@@ -131,6 +132,7 @@ impl FakeTranscriber {
                 delay,
                 received_lengths: Arc::clone(&log),
                 received_languages: Arc::new(Mutex::new(Vec::new())),
+                received_peaks: Arc::new(Mutex::new(Vec::new())),
             },
             log,
         )
@@ -144,6 +146,7 @@ impl FakeTranscriber {
             delay: Duration::ZERO,
             received_lengths: Arc::new(Mutex::new(Vec::new())),
             received_languages: Arc::new(Mutex::new(Vec::new())),
+            received_peaks: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -162,6 +165,10 @@ impl Transcriber for FakeTranscriber {
             std::thread::sleep(self.delay);
         }
         self.received_lengths.lock().unwrap().push(pcm_f32.len());
+        self.received_peaks
+            .lock()
+            .unwrap()
+            .push(pcm_f32.iter().fold(0.0f32, |m, s| m.max(s.abs())));
         self.received_languages
             .lock()
             .unwrap()
@@ -615,6 +622,59 @@ async fn worker_reads_live_settings_per_dictation_session() {
         vec![Some("sv".to_string()), Some("sv".to_string()), None],
         "language is read per Dictation Session; \"auto\" means autodetect"
     );
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn input_gain_amplifies_after_the_silence_gate_per_dictation_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "bind_addr = \"127.0.0.1\"\nport = 0\nauth_token = \"top-secret\"\n",
+    )
+    .unwrap();
+    let (store, _) = SettingsStore::load_or_create(&path).unwrap();
+
+    let (fake, _) = FakeTranscriber::new("fake-pianissimo", "Hej.");
+    let peaks = Arc::clone(&fake.received_peaks);
+    let (paster, _) = FakePaster::new();
+    let bridge = Bridge::bind(store.live(), Arc::new(fake), Arc::new(paster))
+        .await
+        .expect("bind bridge");
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+    let (mut ws, _hello) = connect_handset(addr).await;
+    // Peak 0.1 (RMS ≈ 0.07) passes the default Silence Gate (0.04).
+    let speech = synth_sine_pcm_i16(8_000, 3_277);
+    // Peak 0.03 (RMS ≈ 0.02) is below it, however much gain is configured.
+    let quiet = synth_sine_pcm_i16(8_000, 983);
+
+    stream_dictation_session(&mut ws, 1, &speech).await;
+    assert_eq!(recv_json(&mut ws).await["type"], "result");
+
+    store.update(Setting::InputGain(InputGain::Plus6Db)).unwrap();
+    stream_dictation_session(&mut ws, 2, &speech).await;
+    assert_eq!(recv_json(&mut ws).await["type"], "result");
+
+    store.update(Setting::InputGain(InputGain::Plus18Db)).unwrap();
+    stream_dictation_session(&mut ws, 3, &quiet).await;
+    let reply = recv_json(&mut ws).await;
+    assert_eq!(reply["type"], "empty");
+    assert_eq!(
+        reply["reason"], "silence",
+        "the Silence Gate measures the unamplified clip"
+    );
+
+    store.update(Setting::InputGain(InputGain::Auto)).unwrap();
+    stream_dictation_session(&mut ws, 4, &speech).await;
+    assert_eq!(recv_json(&mut ws).await["type"], "result");
+
+    let peaks = peaks.lock().unwrap().clone();
+    assert_eq!(peaks.len(), 3, "{peaks:?}");
+    assert!((peaks[0] - 0.1).abs() < 0.001, "off: {peaks:?}");
+    assert!((peaks[1] - 0.2).abs() < 0.002, "+6 dB: {peaks:?}");
+    assert!((peaks[2] - 0.891).abs() < 0.002, "auto: {peaks:?}");
     handle.shutdown().await;
 }
 
