@@ -200,6 +200,7 @@ ptt-m5-diktamen/
 │   │   ├── protocol.rs      # v1 JSON messages & validation
 │   │   ├── session.rs       # Dictation Session queue: filters, Input Gain, transcription
 │   │   ├── gain.rs          # Input Gain
+│   │   ├── languages.rs     # English names for language codes
 │   │   ├── model.rs         # Model listing & Model Swap
 │   │   ├── transcriber.rs   # transcribe-cpp (Metal), loading & warm-up
 │   │   ├── paster.rs        # Multi-type NSPasteboard save/restore + CGEvent Cmd+V
@@ -264,7 +265,7 @@ The menu bar icon is a walkie-talkie (the same motif as the app icon) that shows
                              kb-whisper-large-q5_0
                              ──────
                              Choose File…
-  Language                ▸  ✓ Swedish · Auto-Detect
+  Language                ▸  ✓ Swedish · English · Auto-Detect · More Languages ▸
   Trailing Space             (checkbox)
   Vocabulary: 12 terms…      (opens config.toml)
 ─────────────────────────────
@@ -288,7 +289,7 @@ The menu bar icon is a walkie-talkie (the same motif as the app icon) that shows
 | Input Gain | `input_gain` | `"off"`, `"+6db"`, `"+12db"`, `"+18db"`, `"auto"` | `"off"` | Next **Dictation Session** |
 | Sensitivity | `min_rms` | Low `0.06` · Normal `0.04` · High `0.035` (another value in the file shows as "Custom (x)") | `0.04` | Next **Dictation Session** |
 | Model | `model_path` | `.gguf`/`.bin` in the model folder, or any file | Pianissimo | After loading (**Model Swap**) |
-| Language | `language` | `"sv"` · `"auto"` | `"sv"` | Next **Dictation Session** |
+| Language | `language` | The serving model's languages (ISO codes such as `"sv"`), or `"auto"` | `"sv"` | Next **Dictation Session** |
 | Trailing Space | `trailing_space` | `true`/`false` | `false` | Next **Dictation Session** |
 | Vocabulary | `vocabulary` | List of custom terms, edited in `config.toml` | `[]` | Next **Dictation Session** |
 | Pause Dictation | *(not saved)* | – | off | Immediately |
@@ -307,6 +308,12 @@ The network settings `bind_addr`, `port` and `auth_token` are edited only in `co
 - **Formats:** `transcribe-cpp` 0.6 reads GGUF and whisper.cpp `.bin` and detects the format from the file header. Both `pianissimo-sv-Q8_0.gguf` (Parakeet) and `kb-whisper-*-q5_0.bin` (Whisper) therefore work.
 - **Model Swap:** the new model is loaded and warmed up (`0.5 s` of silence) on a background thread while the old one keeps serving **Dictation Sessions**. When the new one is ready, it is swapped in atomically between two sessions and the old one is released. On failure the old model is kept, the menu shows the error, and `model_path` is not written.
 - The **Handset** does not need to be told. The model name in the next `hello` (on reconnect) reflects the new model.
+
+### Language
+- The Language submenu follows the serving **Model**: after each load the Bridge reads `model.capabilities()`, which reports the model's languages and whether it can detect the language itself.
+- Swedish and English come first if the model supports them, then Auto-Detect if the model detects languages, then the rest under "More Languages ▸", sorted by their English names. With Pianissimo (Swedish only, no detection) the submenu is just "Swedish"; with KB-Whisper it lists 99 languages.
+- A configured `language` the model does not support stays in `config.toml`. The menu shows it checked and disabled, e.g. "English (not supported by pianissimo-sv-Q8_0)", and the model gets no language hint, so it uses its own default. The same applies to `auto` with a model that cannot detect languages.
+- Until a model has loaded, or if it does not report its languages, the submenu shows Swedish and Auto-Detect.
 
 ### Vocabulary (custom terms)
 - `vocabulary = ["Klang", "StickS3", …]` is passed as `RunOptions::vocabulary`, in priority order.

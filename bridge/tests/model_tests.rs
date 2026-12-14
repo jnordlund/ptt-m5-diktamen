@@ -116,6 +116,7 @@ fn loaded(path: PathBuf, vocabulary_supported: bool) -> BridgeEvent {
         name: stem(&path),
         path,
         vocabulary_supported,
+        languages: None,
     }
 }
 

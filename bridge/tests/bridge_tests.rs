@@ -5,7 +5,7 @@ use ptt_bridge::paster::{PasteError, Paster};
 use ptt_bridge::protocol::EmptyReason;
 use ptt_bridge::settings::{Setting, SettingsStore};
 use ptt_bridge::status::{BridgeEvent, SessionOutcome};
-use ptt_bridge::transcriber::{TranscribeError, TranscribeOptions, Transcriber};
+use ptt_bridge::transcriber::{LanguageSupport, TranscribeError, TranscribeOptions, Transcriber};
 use ptt_bridge::ws::Bridge;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -111,6 +111,7 @@ struct FakeTranscriber {
     received_peaks: Arc<Mutex<Vec<f32>>>,
     received_vocabularies: Arc<Mutex<Vec<Vec<String>>>>,
     vocabulary: bool,
+    languages: Option<LanguageSupport>,
 }
 
 impl FakeTranscriber {
@@ -138,6 +139,7 @@ impl FakeTranscriber {
                 received_peaks: Arc::new(Mutex::new(Vec::new())),
                 received_vocabularies: Arc::new(Mutex::new(Vec::new())),
                 vocabulary: false,
+                languages: None,
             },
             log,
         )
@@ -154,6 +156,7 @@ impl FakeTranscriber {
             received_peaks: Arc::new(Mutex::new(Vec::new())),
             received_vocabularies: Arc::new(Mutex::new(Vec::new())),
             vocabulary: false,
+            languages: None,
         }
     }
 }
@@ -165,6 +168,10 @@ impl Transcriber for FakeTranscriber {
 
     fn supports_vocabulary(&self) -> bool {
         self.vocabulary
+    }
+
+    fn language_support(&self) -> Option<&LanguageSupport> {
+        self.languages.as_ref()
     }
 
     fn transcribe(
@@ -888,5 +895,46 @@ async fn closing_the_listener_disconnects_the_handset_and_the_port_can_be_reboun
     let handle = bridge.spawn();
     let (_ws, hello) = connect_handset(addr).await;
     assert_eq!(hello["type"], "hello");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_language_the_model_does_not_support_is_not_passed_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "bind_addr = \"127.0.0.1\"\nport = 0\nauth_token = \"top-secret\"\nlanguage = \"en\"\n",
+    )
+    .unwrap();
+    let (store, _) = SettingsStore::load_or_create(&path).unwrap();
+
+    let (mut pianissimo, _) = FakeTranscriber::new("fake-pianissimo", "Hej.");
+    pianissimo.languages = Some(LanguageSupport {
+        languages: vec!["sv".into()],
+        detects_language: false,
+    });
+    let languages = Arc::clone(&pianissimo.received_languages);
+
+    let (paster, _) = FakePaster::new();
+    let bridge = Bridge::bind(store.live(), Arc::new(pianissimo), Arc::new(paster))
+        .await
+        .expect("bind bridge");
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+    let (mut ws, _) = connect_handset(addr).await;
+    let pcm = synth_sine_pcm_i16(8_000, 8_000);
+
+    stream_dictation_session(&mut ws, 1, &pcm).await;
+    assert_eq!(recv_json(&mut ws).await["type"], "result");
+    store.update(Setting::Language("sv".into())).unwrap();
+    stream_dictation_session(&mut ws, 2, &pcm).await;
+    assert_eq!(recv_json(&mut ws).await["type"], "result");
+
+    assert_eq!(
+        *languages.lock().unwrap(),
+        vec![None, Some("sv".to_string())],
+        "English is unsupported, so the model falls back to its default"
+    );
     handle.shutdown().await;
 }

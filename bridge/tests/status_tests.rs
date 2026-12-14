@@ -6,6 +6,7 @@ use ptt_bridge::status::{
     BridgeEvent, LoginItem, MenuAction, MenuEntry, MenuItem, MenuSettings, SessionOutcome,
     StatusIcon, StatusModel,
 };
+use ptt_bridge::transcriber::LanguageSupport;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -23,6 +24,7 @@ fn ready_model() -> StatusModel {
         name: "pianissimo-sv-Q8_0".into(),
         path: PIANISSIMO.into(),
         vocabulary_supported: true,
+        languages: None,
     });
     m
 }
@@ -305,6 +307,7 @@ fn model_hot_swap_shows_loading_then_the_new_model() {
         name: "kb-whisper-small-q5_0".into(),
         path: WHISPER.into(),
         vocabulary_supported: false,
+        languages: None,
     });
     assert_eq!(m.icon(), StatusIcon::Ready);
     assert!(!m.vocabulary_supported);
@@ -433,7 +436,7 @@ fn sensitivity_submenu_maps_presets_and_shows_a_custom_file_value() {
 }
 
 #[test]
-fn language_submenu_offers_swedish_and_auto() {
+fn language_submenu_falls_back_to_swedish_and_auto_while_languages_are_unknown() {
     let m = ready_model();
     let entries = menu_with(&m, &config("language = \"auto\""));
     let lang = submenu(&entries, "Language");
@@ -453,6 +456,112 @@ fn language_submenu_offers_swedish_and_auto() {
             s("Swedish", false, true),
             s("Auto-Detect", false, true),
             s("Custom (en)", true, false),
+        ]
+    );
+}
+
+fn with_languages(name: &str, path: &str, languages: &[&str], detects: bool) -> StatusModel {
+    let mut m = ready_model();
+    m.apply(&BridgeEvent::ModelLoaded {
+        name: name.into(),
+        path: path.into(),
+        vocabulary_supported: true,
+        languages: Some(LanguageSupport {
+            languages: languages.iter().map(|l| l.to_string()).collect(),
+            detects_language: detects,
+        }),
+    });
+    m
+}
+
+fn pianissimo() -> StatusModel {
+    with_languages("pianissimo-sv-Q8_0", PIANISSIMO, &["sv"], false)
+}
+
+fn whisper() -> StatusModel {
+    with_languages(
+        "kb-whisper-small-q5_0",
+        WHISPER,
+        &["en", "zh", "de", "sv", "fi", "no", "nn"],
+        true,
+    )
+}
+
+#[test]
+fn language_submenu_offers_only_what_a_swedish_only_model_supports() {
+    let entries = menu_with(&pianissimo(), &config("language = \"sv\""));
+    let lang = submenu(&entries, "Language");
+    assert_eq!(summary(lang), vec![s("Swedish", true, true)]);
+    assert!(
+        !lang.iter().any(|e| matches!(e, MenuEntry::Submenu { .. })),
+        "no More Languages for a single-language model"
+    );
+}
+
+#[test]
+fn language_submenu_lists_a_multilingual_models_languages() {
+    let entries = menu_with(&whisper(), &config("language = \"nn\""));
+    let lang = submenu(&entries, "Language");
+    assert_eq!(
+        summary(lang),
+        vec![
+            s("Swedish", false, true),
+            s("English", false, true),
+            s("Auto-Detect", false, true),
+        ]
+    );
+    assert_eq!(
+        item(lang, "English").action,
+        Some(MenuAction::Set(Setting::Language("en".into())))
+    );
+    let more = submenu(lang, "More Languages");
+    assert_eq!(
+        summary(more),
+        vec![
+            s("Chinese", false, true),
+            s("Finnish", false, true),
+            s("German", false, true),
+            s("Norwegian", false, true),
+            s("Norwegian Nynorsk", true, true),
+        ],
+        "sorted by name, without Swedish and English"
+    );
+    assert_eq!(
+        item(more, "Finnish").action,
+        Some(MenuAction::Set(Setting::Language("fi".into())))
+    );
+}
+
+#[test]
+fn a_language_the_model_does_not_support_is_shown_disabled_and_checked() {
+    let entries = menu_with(&pianissimo(), &config("language = \"en\""));
+    assert_eq!(
+        summary(submenu(&entries, "Language")),
+        vec![
+            s("Swedish", false, true),
+            s("English (not supported by pianissimo-sv-Q8_0)", true, false),
+        ]
+    );
+
+    let entries = menu_with(&pianissimo(), &config("language = \"auto\""));
+    assert_eq!(
+        summary(submenu(&entries, "Language")),
+        vec![
+            s("Swedish", false, true),
+            s(
+                "Auto-Detect (not supported by pianissimo-sv-Q8_0)",
+                true,
+                false
+            ),
+        ]
+    );
+
+    let entries = menu_with(&pianissimo(), &config("language = \"xx\""));
+    assert_eq!(
+        summary(submenu(&entries, "Language")),
+        vec![
+            s("Swedish", false, true),
+            s("xx (not supported by pianissimo-sv-Q8_0)", true, false),
         ]
     );
 }
@@ -498,6 +607,7 @@ fn vocabulary_row_counts_terms_or_says_the_model_lacks_support() {
         name: "kb-whisper-small-q5_0".into(),
         path: WHISPER.into(),
         vocabulary_supported: false,
+        languages: None,
     });
     let entries = menu_with(&m, &cfg);
     assert_eq!(

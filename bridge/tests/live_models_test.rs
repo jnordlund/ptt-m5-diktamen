@@ -53,7 +53,7 @@ fn all_installed_models_load_and_report_vocabulary_support() {
     let speech = swedish_speech("Hej, det här är ett svenskt dikteringstest.");
     for entry in models {
         let t0 = Instant::now();
-        let model = LocalTranscriber::load_and_warmup(&entry.path, Some("sv"))
+        let model = LocalTranscriber::load_and_warmup(&entry.path, "sv")
             .unwrap_or_else(|e| panic!("{}: {e}", entry.name));
         let load_ms = t0.elapsed().as_millis();
         let t1 = Instant::now();
@@ -99,7 +99,7 @@ async fn hot_swaps_pianissimo_to_whisper_while_serving() {
     let store = Arc::new(store);
 
     let loader: ModelLoader = Arc::new(|path: &Path| {
-        Ok(Arc::new(LocalTranscriber::load_and_warmup(path, None)?) as Arc<dyn Transcriber>)
+        Ok(Arc::new(LocalTranscriber::load_and_warmup(path, "auto")?) as Arc<dyn Transcriber>)
     });
     let initial = loader(&pianissimo).expect("load Pianissimo");
     let (tx, mut events) = mpsc::unbounded_channel();
