@@ -5,10 +5,10 @@ namespace ptt {
 namespace {
 
 constexpr uint8_t kExpectedProtocolVersion = 1;
-constexpr const char* kNoContactMessage = "Ingen kontakt";
-constexpr const char* kBridgeErrorMessage = "Bridge-fel";
-constexpr const char* kCancelledMessage = "Avbruten";
-constexpr const char* kCaptureStartErrorMessage = "Ljudfel";
+constexpr const char* kNoContactMessage = "No connection";
+constexpr const char* kBridgeErrorMessage = "Bridge error";
+constexpr const char* kCancelledMessage = "Cancelled";
+constexpr const char* kCaptureStartErrorMessage = "Audio error";
 
 bool elapsed_since(uint32_t now_ms, uint32_t start_ms, uint32_t duration_ms) {
     return static_cast<uint32_t>(now_ms - start_ms) >= duration_ms;
@@ -17,14 +17,14 @@ bool elapsed_since(uint32_t now_ms, uint32_t start_ms, uint32_t duration_ms) {
 const char* empty_reason_label(EmptyReason reason) {
     switch (reason) {
         case EmptyReason::Silence:
-            return "Tystnad";
+            return "Silence";
         case EmptyReason::TooShort:
-            return "För kort";
+            return "Too short";
         case EmptyReason::Blank:
         case EmptyReason::Unknown:
-            return "Inget tal";
+            return "No speech";
     }
-    return "Inget tal";
+    return "No speech";
 }
 
 } // namespace

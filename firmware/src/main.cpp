@@ -162,14 +162,14 @@ void setup() {
     }
 
     if (g_state_mutex == nullptr || !g_audio->begin()) {
-        render_fatal_error("Audio/PSRAM fel");
+        render_fatal_error("Audio/PSRAM error");
         return;
     }
 
     g_bridge_link = std::make_unique<ptt::BridgeLink>(
         *g_controller, *g_audio->ring_buffer(), g_state_mutex);
     if (!g_bridge_link->start()) {
-        render_fatal_error("Nätverksfel");
+        render_fatal_error("Network error");
         return;
     }
 

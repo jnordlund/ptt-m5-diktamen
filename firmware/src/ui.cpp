@@ -54,13 +54,13 @@ struct ConnectionStyle {
 ConnectionStyle style_for_connection(ConnectionState state) {
     switch (state) {
         case ConnectionState::Ready:
-            return {kColorGreen, "REDO", "Håll BtnA och prata"};
+            return {kColorGreen, "READY", "Hold BtnA and talk"};
         case ConnectionState::Connecting:
-            return {kColorYellow, "ANSLUTER...", "Söker Bridge..."};
+            return {kColorYellow, "CONNECTING...", "Finding Bridge..."};
         case ConnectionState::Offline:
-            return {kColorRed, "OFFLINE", "Ingen kontakt"};
+            return {kColorRed, "OFFLINE", "No connection"};
     }
-    return {kColorRed, "OFFLINE", "Ingen kontakt"};
+    return {kColorRed, "OFFLINE", "No connection"};
 }
 
 } // namespace
@@ -170,13 +170,13 @@ void HandsetUi::render(const UiFrame& frame) {
             draw_result_body(frame);
             break;
         case UiPhase::Empty:
-            draw_notice_body(frame, kColorEmptyBg, kColorYellow, "TOMT");
+            draw_notice_body(frame, kColorEmptyBg, kColorYellow, "EMPTY");
             break;
         case UiPhase::Cancelled:
             draw_notice_body(frame, kColorCancelledBg, kColorMutedText, nullptr);
             break;
         case UiPhase::Error:
-            draw_notice_body(frame, kColorErrorBg, kColorOrange, "FEL");
+            draw_notice_body(frame, kColorErrorBg, kColorOrange, "ERROR");
             break;
     }
 
@@ -284,7 +284,7 @@ void HandsetUi::draw_idle_body(const UiFrame& frame) {
 
     const ConnectionStyle style = style_for_connection(frame.connection);
 
-    // Centered status badge (use DejaVu12 for longer "ANSLUTER..." so it stays comfortably inside)
+    // Centered status badge (use DejaVu12 for longer "CONNECTING..." so it stays comfortably inside)
     canvas_.drawRoundRect(8, 56, kScreenWidth - 16, 44, 8, style.accent);
     canvas_.setFont((frame.connection == ConnectionState::Connecting) ? &fonts::DejaVu12
                                                                       : &fonts::DejaVu18);
@@ -292,7 +292,7 @@ void HandsetUi::draw_idle_body(const UiFrame& frame) {
     canvas_.setTextColor(style.accent, kColorIdleBg);
     canvas_.drawString(style.title, kScreenWidth / 2, 78);
 
-    // Swedish UTF-8 subtitle
+    // UTF-8 subtitle
     canvas_.setFont(&fonts::efontJA_14);
     canvas_.setTextColor(TFT_WHITE, kColorIdleBg);
     canvas_.drawString(style.subtitle, kScreenWidth / 2, 126);
@@ -300,7 +300,7 @@ void HandsetUi::draw_idle_body(const UiFrame& frame) {
     // Compact control legend at the bottom
     canvas_.setFont(&fonts::DejaVu9);
     canvas_.setTextColor(kColorDimText, kColorIdleBg);
-    canvas_.drawString("BtnB: Enter / 2x Tyst", kScreenWidth / 2, 222);
+    canvas_.drawString("BtnB: Enter / 2x Mute", kScreenWidth / 2, 222);
     canvas_.setTextDatum(textdatum_t::top_left);
 }
 
@@ -369,17 +369,17 @@ void HandsetUi::draw_on_air_body(const UiFrame& frame, float smooth_vu) {
         canvas_.fillRoundRect(sx, sy, seg_w, h, 2, color);
     }
 
-    // Yellow BUFFRAR badge when capturing offline / reconnecting
+    // Yellow BUFFERING badge when capturing offline / reconnecting
     if (frame.session.buffering) {
         canvas_.fillRoundRect(20, 170, kScreenWidth - 40, 24, 6, kColorYellow);
         canvas_.setFont(&fonts::DejaVu12);
         canvas_.setTextColor(TFT_BLACK, kColorYellow);
-        canvas_.drawString("BUFFRAR", kScreenWidth / 2, 182);
+        canvas_.drawString("BUFFERING", kScreenWidth / 2, 182);
     }
 
     canvas_.setFont(&fonts::DejaVu9);
     canvas_.setTextColor(kColorMutedText, kColorOnAirBg);
-    canvas_.drawString("BtnB: Avbryt", kScreenWidth / 2, 222);
+    canvas_.drawString("BtnB: Cancel", kScreenWidth / 2, 222);
     canvas_.setTextDatum(textdatum_t::top_left);
 }
 
@@ -390,7 +390,7 @@ void HandsetUi::draw_transcribing_body(const UiFrame& frame, uint8_t anim_step) 
     canvas_.setFont(&fonts::efontJA_14);
     canvas_.setTextDatum(textdatum_t::middle_center);
     canvas_.setTextColor(TFT_WHITE, kColorTranscribingBg);
-    canvas_.drawString(frame.session.buffering ? "Väntar på Bridge..." : "Transkriberar...",
+    canvas_.drawString(frame.session.buffering ? "Awaiting Bridge..." : "Transcribing...",
                        kScreenWidth / 2, 108);
 
     // 3 animated progress dots
@@ -418,7 +418,7 @@ void HandsetUi::draw_result_body(const UiFrame& frame) {
     canvas_.setFont(&fonts::DejaVu12);
     canvas_.setTextDatum(textdatum_t::middle_left);
     canvas_.setTextColor(kColorGreen, kColorResultBg);
-    canvas_.drawString("KLAR", 32, cy + 4);
+    canvas_.drawString("DONE", 32, cy + 4);
 
     char lat_buf[24];
     std::snprintf(lat_buf, sizeof(lat_buf), "%llu ms",
@@ -436,7 +436,7 @@ void HandsetUi::draw_result_body(const UiFrame& frame) {
     canvas_.setFont(&fonts::DejaVu9);
     canvas_.setTextDatum(textdatum_t::middle_center);
     canvas_.setTextColor(kColorDimText, kColorResultBg);
-    canvas_.drawString("BtnB: Skicka Enter", kScreenWidth / 2, 224);
+    canvas_.drawString("BtnB: Send Enter", kScreenWidth / 2, 224);
     canvas_.setTextDatum(textdatum_t::top_left);
 }
 
