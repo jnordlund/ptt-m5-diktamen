@@ -16,5 +16,5 @@ Parakeet models are recommended, such as Pianissimo (`pianissimo-sv-Q8_0.gguf`),
 ## Getting started
 
 - Install the Bridge: [`bridge/macos/README.md`](bridge/macos/README.md)
-- Full specification (Swedish): [`spec.md`](spec.md)
+- Full specification: [`spec.md`](spec.md)
 - Terms: [`GLOSSARY.md`](GLOSSARY.md) · Decisions: [`docs/adr/`](docs/adr/)

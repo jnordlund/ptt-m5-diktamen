@@ -29,7 +29,7 @@ Software amplification the **Bridge** applies to a **Dictation Session**'s audio
 _Avoid_: Volume, Mic gain (reserved for future hardware gain on the **Handset**), Boost
 
 **Silence Gate**:
-The **Bridge** check that rejects a **Dictation Session** as `empty`/`silence` when the unamplified clip's RMS is below `min_rms`; shown as "Känslighet" in the **Status Menu**.
+The **Bridge** check that rejects a **Dictation Session** as `empty`/`silence` when the unamplified clip's RMS is below `min_rms`; shown as "Sensitivity" in the **Status Menu**.
 _Avoid_: VAD, Noise gate, Threshold filter
 
 **Model**:
@@ -41,9 +41,9 @@ Replacing the serving **Model** with another while the **Bridge** keeps running;
 _Avoid_: Hot reload (reserved for re-reading `config.toml`), Restart, Model reload
 
 **Vocabulary**:
-The user's list of terms (names, jargon) that the **Model** is asked to favour, in priority order; ignored for a **Model** that does not support it. Shown as "Ordlista" in the **Status Menu**.
+The user's list of terms (names, jargon) that the **Model** is asked to favour, in priority order; ignored for a **Model** that does not support it. Shown as "Vocabulary" in the **Status Menu**.
 _Avoid_: Dictionary, Glossary (this file), Hotwords, Prompt
 
 **Pause**:
-A **Bridge** state in which the **Handset** cannot reach it and no new **Dictation Session** can start, while the **Bridge** keeps running with its **Model** loaded; lasts until lifted or the **Bridge** restarts. Shown as "Pausa diktering" in the **Status Menu**.
+A **Bridge** state in which the **Handset** cannot reach it and no new **Dictation Session** can start, while the **Bridge** keeps running with its **Model** loaded; lasts until lifted or the **Bridge** restarts. Shown as "Pause Dictation" in the **Status Menu**.
 _Avoid_: Mute, Disable, Standby, Sleep (reserved for the **Handset**'s power saving), Offline (what the **Handset** shows, not the **Bridge** state)

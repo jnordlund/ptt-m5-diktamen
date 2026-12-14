@@ -1,4 +1,4 @@
-//! Model choice and hot-swap (`spec.md` §9 "Modellval & hot-swap").
+//! Model choice and hot-swap (`spec.md` §9 "Model choice & Model Swap").
 //!
 //! The [`TranscriberSlot`] holds the model that serves Dictation Sessions; the
 //! worker resolves it once per session. The [`ModelManager`] loads a new model

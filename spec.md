@@ -1,334 +1,336 @@
-# M5Stack StickS3 – Trådlös Push-to-Talk (Specifikation)
+# M5Stack StickS3 – Wireless Push-to-Talk (Specification)
 
-> **Status:** Beslutsklar och verifierad (Fas 1 + Fas 2). Alla tekniska och UX-relaterade beslut är låsta via [Wayfinder: M5Stack StickS3 Wireless Push-to-Talk (Phase 1 & 2)](https://github.com/jnordlund/ptt-m5-diktamen/issues/1).  
-> **Fas 3 (Bridge som menyradsapp):** Specificerad i [avsnitt 9](#9-fas-3--bridge-som-menyradsapp), beslut i [ADR-0001](./docs/adr/0001-bridge-as-menu-bar-app.md).  
-> **Domänordlista:** Se [GLOSSARY.md](./GLOSSARY.md) (**Handset**, **Bridge**, **Dictation Session**, **Chirp**, **Status Menu**, **Input Gain**, **Silence Gate**).
-
----
-
-## 1. Översikt & Mål
-Bygga en dedikerad, trådlös "walkie-talkie" för svensk röstdiktering (inkl. svengelska fackord) mellan en **Handset** (M5Stack StickS3) och en lokal **Bridge** på macOS (Apple Silicon).
-
-Användaren håller inne `BtnA` på **Handset** och pratar. Ljudet spelas omedelbart in i enhetens PSRAM och strömmas över Wi-Fi/WebSocket till **Bridge**, som transkriberar talet direkt i RAM med den lokala GGUF-modellen `pianissimo-sv-Q8_0.gguf` på Apple Metal, klistrar in texten vid markören utan att förstöra användarens urklipp, och skickar tillbaka den transkriberade texten som visuell kvittens på **Handset**-skärmen.
-
-### Designprinciper
-- **Zero-Loss Start:** Inspelning till **Handset**:s `4 MB` PSRAM-ringbuffert startar inom <50 ms vid knapptryck – även om Wi-Fi/WebSocket återansluter tappas aldrig första stavelsen.
-- **Ultralåg latens:** Ingen omväg via virtuella ljudkort. Buffrat ljud spolas ikapp i burst över TCP (`TCP_NODELAY`) och transkriberas direkt i RAM via `transcribe.cpp` på Apple M5 Metal (~18 ms verifierat på varm 0.5 s-körning).
-- **Zero-Config Discovery:** Automatisk upptäckt på LAN via Bonjour/mDNS (`_m5ptt._tcp.local.`), med valfri fallback-IP i `secrets.h`.
-- **Tydlig fysisk feedback:** Korta walkie-talkie-**Chirps**, live VU-meter, radbruten svensk textkvittens (`åäö`) och avbryt-funktion.
-
-### Out of Scope (denna leverans)
-- Fas 3 Smart-läge på `BtnB` (LLM-städning, översättning, auto-`Enter`).
-- Fas 3 Deep Sleep och `BMI270` IMU *lyft-för-att-väcka*.
-- Helengelska dikteringslägen eller sekundär engelsk modell.
-- macOS menyrad-GUI (CLI/`launchd`-bakgrundsprocess räcker). *Specificeras som Fas 3 i [avsnitt 9](#9-fas-3--bridge-som-menyradsapp).*
+> **Status:** Decided and verified (Phase 1 + Phase 2). All technical and UX decisions are locked via [Wayfinder: M5Stack StickS3 Wireless Push-to-Talk (Phase 1 & 2)](https://github.com/jnordlund/ptt-m5-diktamen/issues/1).  
+> **Phase 3 (Bridge as a menu bar app):** Specified in [section 9](#9-phase-3--bridge-as-a-menu-bar-app), decision in [ADR-0001](./docs/adr/0001-bridge-as-menu-bar-app.md).  
+> **Domain glossary:** See [GLOSSARY.md](./GLOSSARY.md) (**Handset**, **Bridge**, **Dictation Session**, **Chirp**, **Status Menu**, **Input Gain**, **Silence Gate**, **Model**, **Model Swap**, **Vocabulary**, **Pause**).
 
 ---
 
-## 2. Hårdvara & Verifierad Miljö
+## 1. Overview & Goals
+Build a dedicated wireless "walkie-talkie" for Swedish voice dictation (including Swenglish technical terms) between a **Handset** (M5Stack StickS3) and a local **Bridge** on macOS (Apple Silicon).
+
+The user holds `BtnA` on the **Handset** and speaks. The audio is recorded immediately into the device's PSRAM and streamed over Wi-Fi/WebSocket to the **Bridge**. The Bridge transcribes the speech in RAM with the local GGUF model `pianissimo-sv-Q8_0.gguf` on Apple Metal, pastes the text at the cursor without destroying the user's clipboard, and sends the transcript back as a visual receipt on the **Handset** screen.
+
+### Design principles
+- **Zero-Loss Start:** Recording into the **Handset**'s `4 MB` PSRAM ring buffer starts within <50 ms of the button press. The first syllable is never lost, even while Wi-Fi/WebSocket reconnects.
+- **Ultra-low latency:** No detour through virtual audio devices. Buffered audio is flushed in a burst over TCP (`TCP_NODELAY`) and transcribed in RAM via `transcribe.cpp` on Apple M5 Metal (~18 ms verified on a warm 0.5 s run).
+- **Zero-Config Discovery:** Automatic LAN discovery via Bonjour/mDNS (`_m5ptt._tcp.local.`), with an optional fallback IP in `secrets.h`.
+- **Clear physical feedback:** Short walkie-talkie **Chirps**, a live VU meter, a word-wrapped Swedish text receipt (`åäö`) and a cancel function.
+
+### Out of scope (this delivery)
+- Phase 3 Smart mode on `BtnB` (LLM clean-up, translation, auto-`Enter`).
+- Phase 3 Deep Sleep and `BMI270` IMU *lift-to-wake*.
+- English-only dictation modes or a secondary English model.
+- A macOS menu bar GUI (a CLI/`launchd` background process was enough). *Specified as Phase 3 in [section 9](#9-phase-3--bridge-as-a-menu-bar-app).*
+
+---
+
+## 2. Hardware & Verified Environment
 
 ### Handset: M5Stack StickS3 (SKU `K150`)
-| Komponent | Specifikation | Verifierade detaljer |
+| Component | Specification | Verified details |
 | :--- | :--- | :--- |
 | **SoC** | `ESP32-S3-PICO-1-N8R8` | Dual-core LX7 @ 240 MHz, 8 MB QIO Flash, 8 MB OPI PSRAM |
-| **USB-C Serial** | Espressif USB JTAG/serial | Verifierad port `/dev/cu.usbmodem1101` (`VID:PID=303A:1001`) |
-| **Mikrofon & Codec** | MEMS-mick (~65 dB SNR) + `ES8311` | I2C `0x18`, I2S `G14–G18` (**delas half-duplex** mellan mick & högtalare) |
-| **Högtalare & PA** | 8Ω 1W + `AW8737` | PA styrs via `M5PM1 PYG3`. **Volymtak `<= 178/255` (70 %)** på batteri; `M5.Speaker.end()` i vila |
-| **Skärm** | 1.14" IPS LCD (`135 × 240`, `ST7789P3`) | Stående porträttläge (`rotation = 0`), hanteras via `M5GFX@^0.3.1` |
-| **Knappar** | `BtnA` (`GPIO 11`, fram), `BtnB` (`GPIO 12`, sida) | Hanteras via `M5Unified@^0.3.1` |
-| **Batteri & PMIC** | 250 mAh LiPo + `M5PM1` (`0x6E`) | Laddstatus via `M5.Power.isCharging()` / `getBatteryLevel()` |
+| **USB-C Serial** | Espressif USB JTAG/serial | Verified port `/dev/cu.usbmodem1101` (`VID:PID=303A:1001`) |
+| **Microphone & Codec** | MEMS mic (~65 dB SNR) + `ES8311` | I2C `0x18`, I2S `G14–G18` (**shared half-duplex** between mic & speaker) |
+| **Speaker & PA** | 8Ω 1W + `AW8737` | PA controlled via `M5PM1 PYG3`. **Volume cap `<= 178/255` (70 %)** on battery; `M5.Speaker.end()` when idle |
+| **Display** | 1.14" IPS LCD (`135 × 240`, `ST7789P3`) | Portrait (`rotation = 0`), driven by `M5GFX@^0.3.1` |
+| **Buttons** | `BtnA` (`GPIO 11`, front), `BtnB` (`GPIO 12`, side) | Handled by `M5Unified@^0.3.1` |
+| **Battery & PMIC** | 250 mAh LiPo + `M5PM1` (`0x6E`) | Charge status via `M5.Power.isCharging()` / `getBatteryLevel()` |
 
-### Värddator: MacBook (Apple M5, 24 GB RAM)
-- **Installerade verktyg:** `cargo`, `cmake 4.5.1`, `platformio 6.2.0`, Xcode CLI Tools.
-- **Behörigheter i macOS:** **Tillgänglighet (Accessibility / TCC)** kopplad direkt till den kompilerade `ptt-bridge`-binären (för `CGEventPost` `Cmd+V`).
+### Host: MacBook (Apple M5, 24 GB RAM)
+- **Installed tools:** `cargo`, `cmake 4.5.1`, `platformio 6.2.0`, Xcode CLI Tools.
+- **macOS permissions:** **Accessibility (TCC)** granted to the Bridge (for `CGEventPost` `Cmd+V`); from Phase 3 to `PTT Bridge.app`.
 
 ---
 
-## 3. Systemarkitektur
+## 3. System Architecture
 
 ```mermaid
 sequenceDiagram
-    participant U as Användare
+    participant U as User
     participant H as Handset (StickS3: Core 1 Audio/UI, Core 0 Net)
     participant B as Bridge (Rust + transcribe.cpp Metal)
-    participant OS as Aktivt fönster i macOS
+    participant OS as Active window in macOS
 
-    U->>H: Håller inne BtnA
-    H->>H: Start-Chirp (35 ms, 880 Hz) -> Speaker.end() -> Mic.begin() (16 kHz)
+    U->>H: Holds BtnA
+    H->>H: Start Chirp (35 ms, 880 Hz) -> Speaker.end() -> Mic.begin() (16 kHz)
     H->>B: WS Connect (Authorization: Bearer <token>) + {"type":"start"}
-    loop Medan BtnA hålls inne (max 60 s)
-        H->>B: Binära PCM-ramar (40 ms = 1280 B, burst ur 4 MB PSRAM)
-        H->>H: Ritar röd "ON AIR", tid & live VU-meter (~30 FPS)
+    loop While BtnA is held (max 60 s)
+        H->>B: Binary PCM frames (40 ms = 1280 B, burst from 4 MB PSRAM)
+        H->>H: Draws red "ON AIR", timer & live VU meter (~30 FPS)
     end
-    U->>H: Släpper BtnA
-    H->>H: Mic.end() -> Stop-Chirp (30 ms, 660 Hz) -> "Transkriberar..."
+    U->>H: Releases BtnA
+    H->>H: Mic.end() -> Stop Chirp (30 ms, 660 Hz) -> "Transcribing..."
     H->>B: {"type":"stop", "session_id": N}
-    B->>B: Längd- (>=250 ms) & RMS-koll -> varm pianissimo-sv-Q8_0.gguf (Metal)
-    B->>OS: Spara NSPasteboard -> skriv text -> Cmd+V -> 150 ms -> återställ NSPasteboard
+    B->>B: Length (>=250 ms) & RMS check -> warm pianissimo-sv-Q8_0.gguf (Metal)
+    B->>OS: Save NSPasteboard -> write text -> Cmd+V -> 150 ms -> restore NSPasteboard
     B->>H: {"type":"result", "session_id": N, "text": "...", "latency_ms": 85}
-    H->>H: Visar grön kvittens + radbruten svensk text i 4 s
+    H->>H: Shows green receipt + word-wrapped Swedish text for 4 s
 ```
 
 ---
 
-## 4. Nätverks- & Kommunikationsprotokoll (v1)
+## 4. Network & Communication Protocol (v1)
 
-### Upptäckt & Autentisering
-- **mDNS / Bonjour:** **Bridge** annonserar `_m5ptt._tcp.local.` (defaultport `8765`, TXT `v=1`). **Handset** gör mDNS-uppslag med `3 s` timeout och faller tillbaka till valfri `FALLBACK_BRIDGE_HOST`/`PORT` i `secrets.h`. Vid bortfall re-körs mDNS.
-- **Wi-Fi-provisionering:** 2–3 kända Wi-Fi-nätverk (t.ex. hemma + mobil-hotspot) konfigureras i gitignored `firmware/include/secrets.h`.
-- **LAN-autentisering:** **Handset** skickar delad hemlig token som HTTP-header `Authorization: Bearer <token>` vid WebSocket-uppgradering (`webSocket.setExtraHeaders(...)`). **Bridge** (`tokio-tungstenite::accept_hdr_async`) jämför i konstant tid och avvisar fel/saknad token med HTTP `401 Unauthorized` före uppgradering. Ingen lokal TLS.
+### Discovery & Authentication
+- **mDNS / Bonjour:** The **Bridge** advertises `_m5ptt._tcp.local.` (default port `8765`, TXT `v=1`). The **Handset** does an mDNS lookup with a `3 s` timeout and falls back to the optional `FALLBACK_BRIDGE_HOST`/`PORT` in `secrets.h`. mDNS is re-run after a dropout.
+- **Wi-Fi provisioning:** 2–3 known Wi-Fi networks (e.g. home + mobile hotspot) are configured in the gitignored `firmware/include/secrets.h`.
+- **LAN authentication:** The **Handset** sends a shared secret token as the HTTP header `Authorization: Bearer <token>` on the WebSocket upgrade (`webSocket.setExtraHeaders(...)`). The **Bridge** (`tokio-tungstenite::accept_hdr_async`) compares it in constant time and rejects a wrong or missing token with HTTP `401 Unauthorized` before the upgrade. No local TLS.
 
-### Framing, Keepalive & Buffertgränser
-- **Ljudformat (Binary frames):** Rå `16 000 Hz`, `16-bit signed LE`, mono PCM.
-  - Chunk-storlek: **`40 ms` (`640 samples` = `1280 bytes`)** per binär WebSocket-ram med `TCP_NODELAY` (plus eventuell slatt vid `stop`).
-- **Keepalive:** WebSocket Ping/Pong var `45 s` (`3 s` timeout, 2 missar → reconnect). Varje ping väcker radion ur Modem Sleep, så intervallet hålls glest.
-- **Light sleep (endast på batteri):** Firmware byggs med `CONFIG_PM_ENABLE` + `CONFIG_FREERTOS_USE_TICKLESS_IDLE` (pioarduino `custom_sdkconfig`). När skärmen är släckt, inget ljud är aktivt, ingen session pågår och ingen USB-C-spänning finns (M5PM1 VBUS < 4 V) släpps PM-låsen: CPU skalar ned till 40 MHz och chipet går i automatisk light sleep mellan Wi-Fi-beacons. All VBUS (dator eller laddare) håller chipet vaket så att USB Serial/JTAG alltid går att flasha och logga. Uppmätt: ~54 % av batteritiden i light sleep (~7 400 sovperioder på ~200 s), oförändrad diktering från viloläge.
-- **Radio-vila:** Efter `20 min` utan knapptryck (och utan pågående session eller köade meddelanden) stängs Wi-Fi av helt. Nästa BtnA/BtnB-tryck slår på det igen och återansluter direkt till senaste AP (känd kanal/BSSID, uppmätt `~1.25 s`) och senaste **Bridge**-adress utan mDNS. Inspelning startar omedelbart och buffras i PSRAM medan länken kommer tillbaka.
-- **PSRAM-buffert & burst-ikappspolning:** `4 MB` cirkulär ringbuffert i PSRAM (~128 s kapacitet). Om **Handset** startar inspelning medan WebSocket återansluter buffrar Core 1 från millisekund 0; när `hello` mottas skickar Core 0 `start` och spolar ikapp buffrade `40 ms`-ramar i tät burst.
-- **Maxlängd per Dictation Session:** `60 s` (`1.92 MB`, kontrolleras i både **Handset** och **Bridge**). Når man taket skickar **Handset** automatiskt `stop` + dubbel-**Chirp**.
-- **Timeout efter `stop`:** Om **Bridge** inte kan nås inom `10 s` efter släppt knapp kastas sessionen lokalt med `"Ingen kontakt"` (så gammalt tal aldrig klistras in i fel fönster långt senare).
+### Framing, Keepalive & Buffer Limits
+- **Audio format (binary frames):** Raw `16 000 Hz`, `16-bit signed LE`, mono PCM.
+  - Chunk size: **`40 ms` (`640 samples` = `1280 bytes`)** per binary WebSocket frame with `TCP_NODELAY` (plus any remainder at `stop`).
+- **Keepalive:** WebSocket Ping/Pong every `45 s` (`3 s` timeout, 2 misses → reconnect). Every ping wakes the radio from Modem Sleep, so the interval is kept sparse.
+- **Light sleep (battery only):** The firmware is built with `CONFIG_PM_ENABLE` + `CONFIG_FREERTOS_USE_TICKLESS_IDLE` (pioarduino `custom_sdkconfig`). The PM locks are released when the screen is off, no audio is active, no session is running and there is no USB-C voltage (M5PM1 VBUS < 4 V). The CPU then scales down to 40 MHz and the chip auto light-sleeps between Wi-Fi beacons. Any VBUS (computer or charger) keeps the chip awake, so USB Serial/JTAG can always flash and log. Measured: ~54 % of battery time in light sleep (~7,400 sleep periods in ~200 s), with dictation from sleep unchanged.
+- **Radio off:** After `20 min` without a button press (and with no running session or queued messages), Wi-Fi is turned off completely. The next BtnA/BtnB press turns it back on and reconnects directly to the last AP (known channel/BSSID, measured `~1.25 s`) and the last **Bridge** address, without mDNS. Recording starts immediately and is buffered in PSRAM while the link comes back.
+- **PSRAM buffer & burst catch-up:** A `4 MB` circular ring buffer in PSRAM (~128 s capacity). If the **Handset** starts recording while the WebSocket reconnects, Core 1 buffers from millisecond 0. When `hello` arrives, Core 0 sends `start` and flushes the buffered `40 ms` frames in a tight burst.
+- **Maximum length per Dictation Session:** `60 s` (`1.92 MB`, enforced in both the **Handset** and the **Bridge**). At the cap the **Handset** automatically sends `stop` + a double **Chirp**.
+- **Timeout after `stop`:** If the **Bridge** cannot be reached within `10 s` after the button is released, the session is dropped locally with `"No connection"` (so old speech is never pasted into the wrong window much later).
 
-### JSON-meddelanden (Text frames)
+### JSON messages (text frames)
 - **Bridge → Handset:**
   - `{"type":"hello","v":1,"model":"pianissimo-sv-Q8_0","ready":true}`
   - `{"type":"result","session_id":42,"text":"Hej världen.","latency_ms":85}`
   - `{"type":"empty","session_id":42,"reason":"silence"|"too_short"|"blank"}`
-  - `{"type":"error","session_id":42,"code":"...","message":"..."}` *(valfritt `session_id` för anslutningsfel)*
+  - `{"type":"error","session_id":42,"code":"...","message":"..."}` *(`session_id` optional for connection errors)*
 - **Handset → Bridge:**
   - `{"type":"start","session_id":42,"sample_rate":16000,"battery_pct":84}`
   - `{"type":"stop","session_id":42}`
   - `{"type":"cancel","session_id":42}`
-  - `{"type":"enter"}` *(skickar `Return`-tangenttryckning via **Bridge** i aktivt fönster)*
+  - `{"type":"enter"}` *(the **Bridge** sends a `Return` keystroke to the active window)*
 
 ---
 
-## 5. Handset Firmware-specifikation (`firmware/`)
+## 5. Handset Firmware Specification (`firmware/`)
 
-### Toolchain & `platformio.ini` (Verifierad)
-- **Plattform:** `pioarduino/platform-espressif32` (Arduino Core 3.x / ESP-IDF 5.x) med `board = esp32-s3-devkitc-1`, `board_upload.flash_size = 8MB`, `board_build.arduino.partitions = default_8MB.csv`, `board_build.arduino.memory_type = qio_opi`.
-- **Flaggor:** `-DBOARD_HAS_PSRAM -DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1` *(ej `-mfix-esp32-psram-cache-issue`)*.
-- **Bibliotek:** `m5stack/M5Unified@^0.3.1`, `m5stack/M5GFX@^0.3.1`, `links2004/WebSockets@^2.6.1`.
+### Toolchain & `platformio.ini` (verified)
+- **Platform:** `pioarduino/platform-espressif32` (Arduino Core 3.x / ESP-IDF 5.x) with `board = esp32-s3-devkitc-1`, `board_upload.flash_size = 8MB`, `board_build.arduino.partitions = default_8MB.csv`, `board_build.arduino.memory_type = qio_opi`.
+- **Flags:** `-DBOARD_HAS_PSRAM -DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1` *(not `-mfix-esp32-psram-cache-issue`)*.
+- **Libraries:** `m5stack/M5Unified@^0.3.1`, `m5stack/M5GFX@^0.3.1`, `links2004/WebSockets@^2.6.1`.
 
-### Dual-Core Arkitektur & ES8311 Half-Duplex
-- **Core 1 (Audio & UI):** Kör `M5.update()`, LCD-rendering (~30 FPS), half-duplex Speaker/Mic-växling, och `M5.Mic.record(..., 16000)` i `20 ms`-steg (`320 samples`) rakt in i PSRAM-ringbufferten.
-- **Core 0 (Nätverk):** Äger Wi-Fi, mDNS och `WebSocketsClient` (ej trådsäker – både `loop()` och `sendBIN()` körs exklusivt på Core 0). Tömmer `1280 B`-ramar från ringbufferten.
-- **Strict Half-Duplex:** Töm alltid `isRecording()`/`isPlaying()` och anropa `M5.Speaker.end()` före `M5.Mic.begin()` och tvärtom. Lämna `M5.Speaker.end()` aktivt i vila så `AW8737` PA via `M5PM1 PYG3` är avstängd.
+### Dual-Core Architecture & ES8311 Half-Duplex
+- **Core 1 (Audio & UI):** Runs `M5.update()`, LCD rendering (~30 FPS), half-duplex speaker/mic switching, and `M5.Mic.record(..., 16000)` in `20 ms` steps (`320 samples`) straight into the PSRAM ring buffer.
+- **Core 0 (Network):** Owns Wi-Fi, mDNS and `WebSocketsClient` (not thread-safe: both `loop()` and `sendBIN()` run exclusively on Core 0). Drains `1280 B` frames from the ring buffer.
+- **Strict half-duplex:** Always drain `isRecording()`/`isPlaying()` and call `M5.Speaker.end()` before `M5.Mic.begin()`, and vice versa. Leave `M5.Speaker.end()` in effect when idle, so the `AW8737` PA (via `M5PM1 PYG3`) is off.
 
-### Skärm-UX (`135 × 240`, porträtt `rotation = 0`)
-- **Fast topplist (~24 px):** Anslutningsprick (grön = redo, gul = ansluter, röd = offline), tyst-ikon (vid mute), batteriprocent (röd `< 15 %`) + laddikon vid USB-C.
-- **5 huvudlägen:**
-  1. **Idle:** `REDO` / `ANSLUTER...`. Backlight släcks efter `15 s` inaktivitet (även på USB-C).
-  2. **ON AIR:** Röd ram + `ON AIR`, tidräknare (`00:04 / 60s`), live **VU-meter** (~30 FPS) + gul `BUFFRAR`-badge om Wi-Fi håller på att återansluta.
-  3. **Transcribing:** `"Transkriberar..."`.
-  4. **Result:** Grön bock + `latency_ms` + radbruten svensk text (`M5GFX` UTF-8-typsnitt med `åäö`, klipps med `...` efter ~5–6 rader) i `4 s`.
-  5. **Empty / Cancelled / Error:** `"Tystnad"`, `"Avbruten"`, `"Ingen kontakt"` eller felkod i `1.5–2 s`.
+### Screen UX (`135 × 240`, portrait `rotation = 0`)
+- **Fixed top bar (~24 px):** Connection dot (green = ready, yellow = connecting, red = offline), mute icon (when muted), battery percentage (red `< 15 %`) + charging icon on USB-C.
+- **5 main modes:**
+  1. **Idle:** `READY` / `CONNECTING...`. The backlight turns off after `15 s` of inactivity (also on USB-C).
+  2. **ON AIR:** Red frame + `ON AIR`, timer (`00:04 / 60s`), live **VU meter** (~30 FPS) + a yellow `BUFFERING` badge while Wi-Fi reconnects.
+  3. **Transcribing:** `"Transcribing..."`.
+  4. **Result:** Green check + `latency_ms` + word-wrapped Swedish text (`M5GFX` UTF-8 font with `åäö`, cut with `...` after ~5–6 lines) for `4 s`.
+  5. **Empty / Cancelled / Error:** `"Silence"`, `"Cancelled"`, `"No connection"` or an error code for `1.5–2 s`.
 
-### Chirps & Knappschema
-- **Volym:** `140/255` (~55 %, säkert under batteritaket `178/255` = 70 %).
-  - **Start-Chirp:** `35 ms` @ `880 Hz` → `Speaker.end()` → `Mic.begin()` (<50 ms total växling).
-  - **Stop-Chirp:** `30 ms` @ `660 Hz` direkt efter `Mic.end()`.
-  - **Cancel-Chirp:** Fallande 2-ton (`660 Hz` `35 ms` → `440 Hz` `45 ms`).
-  - **Fel / 60 s-tak:** Dubbel-pip @ `520 Hz`.
-- **Knappar:**
-  - **Håll inne `BtnA`:** Push-to-Talk (**Dictation Session**).
-  - **Tryck `BtnB` *under* inspelning:** **Avbryt (`cancel`)** – kastar buffert, skickar `cancel`, spelar Cancel-**Chirp**, visar `"Avbruten"`, ignorerar `BtnA` tills släppt.
-  - **Dubbelklick `BtnB` i vila:** Växla **Chirp**-ljud På/Tyst (sparas i NVS/`Preferences`).
-  - **Enkelklick `BtnB` när skärmen är släckt:** Väck skärmen i `5 s` för att kolla batteri och **Bridge**-status (skickar **inte** `enter`).
-  - **Enkelklick `BtnB` när skärmen är tänd (ej under inspelning):** Skicka `{"type":"enter"}` till **Bridge** för att bekräfta/skicka inmatad text med `Return`.
-
----
-
-## 6. Bridge-specifikation (`bridge/`)
-
-### Teknikstack (Rust)
-- **Språk:** **Rust** (en enda nativ Mach-O-binär `ptt-bridge`, paketerad som `PTT Bridge.app` med egen macOS Accessibility TCC-post; se §9).
-- **Inferens:** `transcribe-cpp = { version = "0.6", features = ["metal"] }` (`handy-computer/transcribe.cpp` på Apple Metal).
-- **WebSocket & Async:** `tokio` + `tokio-tungstenite`.
-- **mDNS:** `mdns-sd` (eller `dns-sd-native`) för `_m5ptt._tcp.local.`.
-- **macOS Paste & Clipboard:** `objc2-app-kit` + `objc2-foundation` (`NSPasteboard`) samt `core-graphics` (`CGEventPost(HID)` + `AXIsProcessTrusted` vid start).
-
-### Transkribering, Filter & Samtidighet
-- **Modell:** `/Users/jnordlund/Library/Application Support/com.pais.handy/models/pianissimo-sv-Q8_0.gguf` laddas en gång vid start (`Model::load`), förvärms med `0.5 s` tystnad, och körs med `RunOptions { language: Some("sv".into()), .. }`.
-- **Tystnads- & kortklippsfilter:** Avvisa klipp kortare än `min_duration_ms = 250` (`too_short`) eller under normaliserad RMS-tröskel `min_rms = 0.04` (`silence`, kalibrerad mot fysiska StickS3:s MEMS-mikrofon). Rör aldrig urklippet om Pianissimo returnerar tomt/whitespace (`blank`).
-- **Samtidighet:** En aktiv **Handset**-anslutning åt gången (ny giltig anslutning ersätter en gammal hängande). **Dictation Sessions** serialiseras i en kö så snabba knapptryck i rad aldrig tappar tal eller krockar vid urklippsåterställning.
-
-### Urklippsbevarande Inklistring (`Cmd+V`) & `Return`
-1. Läs och spara samtliga `NSPasteboardItem` (alla UTI-typer och rå `NSData` så bilder/rik text/filer bevaras).
-2. Skriv transkriberad text som UTF-8 (`trailing_space = false` som default, konfigurerbart).
-3. Skicka `Cmd+V` (keycode `0x09` + Command-flagga) via `CGEventPost(HID)`.
-4. Vänta `restore_delay_ms = 150` (konfigurerbart) och återställ ursprungligt `NSPasteboard`.
-5. Vid `{"type":"enter"}` från **Handset** skickas en vanlig `Return`-tangenttryckning (keycode `0x24`, inga modifierare) via `CGEventPost(HID)` utan att röra `NSPasteboard` (serialiserat efter eventuella pågående **Dictation Sessions** i arbetskön så inklistring alltid hinner klart före `Return`).
-
-### Konfiguration & drift
-- Default sökväg: `~/.config/ptt-m5-diktamen/config.toml` (överskrivbar med `--config <path>`).
-- Körs som `/Applications/PTT Bridge.app` med start vid inloggning via `SMAppService` och loggning till `~/Library/Logs/ptt-bridge.log` (se §9 och `bridge/macos/README.md`). Den tidigare `launchd`-mallen ersätts.
+### Chirps & Button Map
+- **Volume:** `140/255` (~55 %, safely below the battery cap `178/255` = 70 %).
+  - **Start Chirp:** `35 ms` @ `880 Hz` → `Speaker.end()` → `Mic.begin()` (<50 ms total switch).
+  - **Stop Chirp:** `30 ms` @ `660 Hz` right after `Mic.end()`.
+  - **Cancel Chirp:** Falling two-tone (`660 Hz` `35 ms` → `440 Hz` `45 ms`).
+  - **Error / 60 s cap:** Double beep @ `520 Hz`.
+- **Buttons:**
+  - **Hold `BtnA`:** Push-to-talk (**Dictation Session**).
+  - **Press `BtnB` *while* recording:** **Cancel (`cancel`)**: discards the buffer, sends `cancel`, plays the Cancel **Chirp**, shows `"Cancelled"` and ignores `BtnA` until it is released.
+  - **Double-click `BtnB` when idle:** Toggle **Chirp** sound on/muted (stored in NVS/`Preferences`).
+  - **Single-click `BtnB` with the screen off:** Wake the screen for `5 s` to check battery and **Bridge** status (does **not** send `enter`).
+  - **Single-click `BtnB` with the screen on (not while recording):** Send `{"type":"enter"}` to the **Bridge** to confirm/submit the typed text with `Return`.
 
 ---
 
-## 7. Projektstruktur
+## 6. Bridge Specification (`bridge/`)
+
+### Tech stack (Rust)
+- **Language:** **Rust** (a single native Mach-O binary, `ptt-bridge`, packaged as `PTT Bridge.app` with its own macOS Accessibility TCC entry; see §9).
+- **Inference:** `transcribe-cpp = { version = "0.6", features = ["metal"] }` (`handy-computer/transcribe.cpp` on Apple Metal).
+- **WebSocket & async:** `tokio` + `tokio-tungstenite`.
+- **mDNS:** `mdns-sd` (or `dns-sd-native`) for `_m5ptt._tcp.local.`.
+- **macOS paste & clipboard:** `objc2-app-kit` + `objc2-foundation` (`NSPasteboard`) and `core-graphics` (`CGEventPost(HID)` + `AXIsProcessTrusted` at start).
+
+### Transcription, Filters & Concurrency
+- **Model:** `/Users/jnordlund/Library/Application Support/com.pais.handy/models/pianissimo-sv-Q8_0.gguf` is loaded once at start (`Model::load`), warmed up with `0.5 s` of silence, and run with `RunOptions { language: Some("sv".into()), .. }`.
+- **Silence & short-clip filters:** Reject clips shorter than `min_duration_ms = 250` (`too_short`) or below the normalized RMS threshold `min_rms = 0.04` (`silence`, calibrated against the physical StickS3's MEMS mic). Never touch the clipboard if the model returns empty text or whitespace (`blank`).
+- **Concurrency:** One active **Handset** connection at a time (a new valid connection replaces a stale one). **Dictation Sessions** are serialized in a queue, so rapid presses never lose speech or collide during clipboard restore.
+
+### Clipboard-preserving paste (`Cmd+V`) & `Return`
+1. Read and save every `NSPasteboardItem` (all UTI types and raw `NSData`, so images, rich text and files are preserved).
+2. Write the transcript as UTF-8 (`trailing_space = false` by default, configurable).
+3. Send `Cmd+V` (keycode `0x09` + Command flag) via `CGEventPost(HID)`.
+4. Wait `restore_delay_ms = 150` (configurable) and restore the original `NSPasteboard`.
+5. On `{"type":"enter"}` from the **Handset**, send a plain `Return` keystroke (keycode `0x24`, no modifiers) via `CGEventPost(HID)` without touching `NSPasteboard`. It is serialized after any **Dictation Sessions** in the work queue, so pasting always finishes before `Return`.
+
+### Configuration & operation
+- Default path: `~/.config/ptt-m5-diktamen/config.toml` (overridable with `--config <path>`).
+- Runs as `/Applications/PTT Bridge.app`, starts at login via `SMAppService`, and logs to `~/Library/Logs/ptt-bridge.log` (see §9 and `bridge/macos/README.md`). It replaces the earlier `launchd` template.
+
+---
+
+## 7. Project Structure
 
 ```text
 ptt-m5-diktamen/
 ├── AGENTS.md
 ├── GLOSSARY.md
-├── spec.md                  # Denna beslutsklara specifikation
+├── README.md
+├── spec.md                  # This specification
 ├── docs/agents/             # Issue tracker, triage labels & domain docs
-├── docs/adr/                # Arkitekturbeslut (ADR-0001: Bridge som menyradsapp)
-├── bridge/                  # Rust-projekt (ptt-bridge)
+├── docs/adr/                # Architecture decisions (ADR-0001: Bridge as a menu bar app)
+├── docs/images/             # README images
+├── bridge/                  # Rust project (ptt-bridge)
 │   ├── Cargo.toml
 │   ├── config.example.toml
 │   ├── macos/
-│   │   ├── Info.plist       # Bundle-ID se.jnordlund.ptt-bridge, LSUIElement
-│   │   ├── AppIcon.icns     # Appikon (walkie-talkie)
-│   │   ├── menubar/         # Mallbilder för menyradsikonen, en per tillstånd
-│   │   ├── make-icons.swift # Ritar appikonen och menyradsikonerna
-│   │   └── README.md        # Installation, signering, Hjälpmedel, utvecklingsläge
+│   │   ├── Info.plist       # Bundle ID se.jnordlund.ptt-bridge, LSUIElement
+│   │   ├── AppIcon.icns     # App icon (walkie-talkie)
+│   │   ├── menubar/         # Menu bar template images, one per state
+│   │   ├── make-icons.swift # Draws the app icon and the menu bar icons
+│   │   └── README.md        # Install, signing, Accessibility, dev mode
 │   ├── scripts/
-│   │   ├── install-app.sh   # Bygg, signera, installera i /Applications, pensionera LaunchAgent
-│   │   └── make-icons.sh    # Generera AppIcon.icns och menubar/*.png
+│   │   ├── install-app.sh   # Build, sign, install to /Applications, retire the LaunchAgent
+│   │   └── make-icons.sh    # Generate AppIcon.icns and menubar/*.png
 │   ├── src/
-│   │   ├── main.rs          # CLI (--headless), loggning & uppstart
-│   │   ├── app.rs           # Menyradsappen: AppKit, Status Menu, start vid inloggning
-│   │   ├── status.rs        # Status Menu-modell (ren, testbar) & BridgeEvent
-│   │   ├── service.rs       # Starta/pausa/stänga Bridge
-│   │   ├── settings.rs      # config.toml: läs, skriv tillbaka (toml_edit), bevaka
-│   │   ├── config.rs        # Config-typer & validering
+│   │   ├── main.rs          # CLI (--headless), logging & startup
+│   │   ├── app.rs           # The menu bar app: AppKit, Status Menu, start at login
+│   │   ├── status.rs        # Status Menu model (pure, testable) & BridgeEvent
+│   │   ├── service.rs       # Start/pause/shut down the Bridge
+│   │   ├── settings.rs      # config.toml: read, write back (toml_edit), watch
+│   │   ├── config.rs        # Config types & validation
 │   │   ├── ws.rs            # tokio-tungstenite WS + Bearer auth
-│   │   ├── mdns.rs          # _m5ptt._tcp-annonsering
-│   │   ├── protocol.rs      # v1 JSON-meddelanden & validering
-│   │   ├── session.rs       # Dictation Session-kö: filter, Input Gain, transkribering
+│   │   ├── mdns.rs          # _m5ptt._tcp advertising
+│   │   ├── protocol.rs      # v1 JSON messages & validation
+│   │   ├── session.rs       # Dictation Session queue: filters, Input Gain, transcription
 │   │   ├── gain.rs          # Input Gain
-│   │   ├── model.rs         # Modellista & Model Swap
-│   │   ├── transcriber.rs   # transcribe-cpp (Metal), laddning & förvärmning
+│   │   ├── model.rs         # Model listing & Model Swap
+│   │   ├── transcriber.rs   # transcribe-cpp (Metal), loading & warm-up
 │   │   ├── paster.rs        # Multi-type NSPasteboard save/restore + CGEvent Cmd+V
-│   │   └── logging.rs       # Roterande loggfil
+│   │   └── logging.rs       # Rotating log file
 │   └── tests/
-└── firmware/                # PlatformIO-projekt (M5Stack StickS3)
+└── firmware/                # PlatformIO project (M5Stack StickS3)
     ├── platformio.ini       # pioarduino + M5Unified@^0.3.1 + WebSockets@^2.6.1
     ├── include/
-    │   ├── config.h         # Konstanter, UX-tider & buffertstorlek
-    │   └── secrets.example.h # Mall för Wi-Fi-lista, token & fallback-IP
+    │   ├── config.h         # Constants, UX timings & buffer size
+    │   └── secrets.example.h # Template for the Wi-Fi list, token & fallback IP
     └── src/
-        ├── main.cpp         # Tillståndsmaskin, BtnA/BtnB & FreeRTOS-tasks
-        ├── audio.cpp        # ES8311 half-duplex, Chirps & 4 MB PSRAM-ringbuffert
-        ├── net.cpp          # Core 0: Wi-Fi, mDNS, WebSocket & burst-flush
-        └── ui.cpp           # 135x240 porträtt-UI: topplist, ON AIR, VU, åäö-preview
+        ├── main.cpp         # State machine, BtnA/BtnB & FreeRTOS tasks
+        ├── audio.cpp        # ES8311 half-duplex, Chirps & 4 MB PSRAM ring buffer
+        ├── net.cpp          # Core 0: Wi-Fi, mDNS, WebSocket & burst flush
+        └── ui.cpp           # 135x240 portrait UI: top bar, ON AIR, VU, åäö preview
 ```
 
 ---
 
-## 8. Verifierade kalibreringsvärden (Handset + Bridge)
-Empiriskt uppmätta på fysiska M5Stack StickS3 (**Handset**, `ES8311` + `M5Unified@0.3.1` med default `ADC_VOLUME=0xFF`, `magnification=16`) i vanlig rumsmiljö:
-- **MEMS-mikrofon RMS (`min_rms = 0.04`):**
-  - Tyst rum (utan tal, 2–3 s): `RMS ≈ 0.026 – 0.034` → avvisas direkt som `empty` (`silence` / `"Tystnad"`) utan Metal-inferens.
-  - Lågmält svenskt tal (~15–30 cm): `RMS ≈ 0.160` (~4× över tröskeln).
-  - Normalt svenskt tal: `RMS ≈ 0.231` (~5.8× över tröskeln).
-  - Nära munnen (normal röst): `RMS ≈ 0.131 – 0.176`.
-  - Normalt tal på armlängds avstånd (~40–50 cm, 1.2–1.9 s): `RMS ≈ 0.050 – 0.063`. Den tidigare tröskeln `0.06` avvisade 4 av 6 sådana klipp som `"Tystnad"`; `0.04` släpper igenom alla och ligger fortfarande över rumsbruset. RMS beräknas över hela klippet, så pauser och tystnad före/efter talet sänker värdet.
-  - Live **VU-meter**-intervall kalibrerat till `-28 dBFS .. -4 dBFS` så rumsbrus (`<= 0.034`) håller `0` segment och lågmält/normalt tal ger tydligt utslag.
+## 8. Verified Calibration Values (Handset + Bridge)
+Measured empirically on a physical M5Stack StickS3 (**Handset**, `ES8311` + `M5Unified@0.3.1` with the default `ADC_VOLUME=0xFF`, `magnification=16`) in an ordinary room:
+- **MEMS microphone RMS (`min_rms = 0.04`):**
+  - Quiet room (no speech, 2–3 s): `RMS ≈ 0.026 – 0.034` → rejected right away as `empty` (`silence` / `"Silence"`) without Metal inference.
+  - Quiet Swedish speech (~15–30 cm): `RMS ≈ 0.160` (~4× above the threshold).
+  - Normal Swedish speech: `RMS ≈ 0.231` (~5.8× above the threshold).
+  - Close to the mouth (normal voice): `RMS ≈ 0.131 – 0.176`.
+  - Normal speech at arm's length (~40–50 cm, 1.2–1.9 s): `RMS ≈ 0.050 – 0.063`. The earlier threshold `0.06` rejected 4 of 6 such clips as `"Silence"`; `0.04` lets all of them through and is still above the room noise. RMS is computed over the whole clip, so pauses and silence before or after the speech lower the value.
+  - The live **VU meter** range is calibrated to `-28 dBFS .. -4 dBFS`, so room noise (`<= 0.034`) shows `0` segments and quiet or normal speech shows a clear reading.
 - **Wi-Fi Modem Sleep (`WIFI_PS_MIN_MODEM`):**
-  - Aktiveras automatiskt efter `kWifiModemSleepGraceMs = 2000 ms` stabilt `Idle` (ansluten **Bridge** utan väntande kontrollmeddelanden) och lägger Core 0 på `kWifiModemSleepIdleTickMs = 10 ms` tick-vila.
-  - Väcks omedelbart tillbaka till `WIFI_PS_NONE` före Wi-Fi-återanslutning samt vid `BtnA`-tryck (`<= 10 ms` vakningstid på Core 0; total Start-**Chirp** + `M5.Mic.begin()` uppmätt till `61–69 ms` inkl. 35 ms Start-**Chirp**, med 0 tappade första stavelser tack vare PSRAM-buffring).
-  - Batteridrift (250 mAh LiPo) med `140/255`-**Chirps** verifierad utan brownout-omstarter.
+  - Turns on automatically after `kWifiModemSleepGraceMs = 2000 ms` of stable `Idle` (connected **Bridge** with no pending control messages) and puts Core 0 on `kWifiModemSleepIdleTickMs = 10 ms` idle ticks.
+  - Wakes immediately back to `WIFI_PS_NONE` before a Wi-Fi reconnect and on a `BtnA` press (`<= 10 ms` wake time on Core 0; Start **Chirp** + `M5.Mic.begin()` measured at `61–69 ms` in total, including the 35 ms Start **Chirp**, with 0 lost first syllables thanks to PSRAM buffering).
+  - Battery operation (250 mAh LiPo) with `140/255` **Chirps** verified without brownout resets.
 
 ---
 
-## 9. Fas 3 – Bridge som menyradsapp
+## 9. Phase 3 – Bridge as a menu bar app
 
-> **Status:** Beslutad, ej implementerad. Beslutet att ersätta `launchd`-tjänsten med en menyradsapp är dokumenterat i [ADR-0001](./docs/adr/0001-bridge-as-menu-bar-app.md). Uppdelning i implementationsärenden sker i GitHub-issues under Fas 3-paraplyet.
+> **Status:** Implemented (#20, slices #21–#26). The decision to replace the `launchd` service with a menu bar app is documented in [ADR-0001](./docs/adr/0001-bridge-as-menu-bar-app.md).
 
-### Mål
-**Bridge** körs som en liten menyradsapp, `PTT Bridge.app`, installerad i `/Applications`. Den ersätter LaunchAgent-plisten. Appen visar status och låter användaren ändra de vanligaste inställningarna utan att redigera `config.toml` eller starta om, bland annat **Input Gain**, känslighet och transkriberingsmodell.
+### Goal
+The **Bridge** runs as a small menu bar app, `PTT Bridge.app`, installed in `/Applications`. It replaces the LaunchAgent plist. The app shows status and lets the user change the most common settings without editing `config.toml` or restarting, including **Input Gain**, sensitivity and the transcription **Model**.
 
-### Arkitektur (endast Rust)
-- **En process, en binär:** samma Rust-crate (`ptt-bridge`) byggs till `PTT Bridge.app/Contents/MacOS/ptt-bridge`. Ingen Swift, ingen Tauri, ingen hjälpprocess. Appen får därmed en egen post för Hjälpmedel (Accessibility) i TCC.
-- **Trådmodell:** AppKit äger huvudtråden (`NSApplication` med `NSApplicationActivationPolicy::Accessory`). `tokio`-runtime med WebSocket, mDNS och Dictation-kö körs på bakgrundstrådar. Status skickas från runtime till UI via kanal och läggs på huvudtråden. Ändringar från menyn skickas tillbaka via samma inställningslager.
-- **Menyrad:** `NSStatusItem` + `NSMenu` via `objc2-app-kit` (finns redan som beroende). Inga inställningsfönster; allt som inte får plats i menyn redigeras i `config.toml` via "Öppna config.toml…".
-- **Headless-läge kvar:** `ptt-bridge --headless` kör Bridge utan menyrad, som idag. Det används för utveckling och felsökning (`cargo run -- --headless`).
-- **Bundle:** `CFBundleIdentifier = se.jnordlund.ptt-bridge`, `LSUIElement = true` (ingen Dock-ikon), `LSMinimumSystemVersion = 13.0`.
+### Architecture (Rust only)
+- **One process, one binary:** the same Rust crate (`ptt-bridge`) is built into `PTT Bridge.app/Contents/MacOS/ptt-bridge`. No Swift, no Tauri, no helper process. The app therefore gets its own Accessibility entry in TCC.
+- **Threading:** AppKit owns the main thread (`NSApplication` with `NSApplicationActivationPolicy::Accessory`). The `tokio` runtime with WebSocket, mDNS and the dictation queue runs on background threads. Status is sent from the runtime to the UI over a channel and handled on the main thread. Changes from the menu go back through the same settings store.
+- **Menu bar:** `NSStatusItem` + `NSMenu` via `objc2-app-kit`. No settings window; anything that does not fit in the menu is edited in `config.toml` via "Open config.toml…".
+- **Headless mode stays:** `ptt-bridge --headless` runs the Bridge without the menu bar, as before. It is used for development and debugging (`cargo run -- --headless`).
+- **Bundle:** `CFBundleIdentifier = se.jnordlund.ptt-bridge`, `LSUIElement = true` (no Dock icon), `LSMinimumSystemVersion = 13.0`.
 
-### Statusmenyn (**Status Menu**)
-Ikonen i menyraden är en walkie-talkie (samma motiv som appikonen) som visar tillstånd: *redo*, *Dictation Session pågår* (radiovågor), *laddar modell* (timglas), *pausad* (paus) och *åtgärd krävs* (utropstecken; saknad Hjälpmedel-behörighet, modell som inte gick att ladda).
+### The **Status Menu**
+The menu bar icon is a walkie-talkie (the same motif as the app icon) that shows the state: *ready*, *Dictation Session running* (radio waves), *loading model* (hourglass), *paused* (pause) and *needs attention* (exclamation mark; missing Accessibility permission, or a model that failed to load).
 
 ```text
-● Handset ansluten · 192.168.1.42 · 🔋 78 %
-  Modell: pianissimo-sv-Q8_0 · senast 212 ms
+● Handset connected · 192.168.1.42 · 🔋 78%
+  Model: pianissimo-sv-Q8_0 · last 212 ms
 ─────────────────────────────
-  Förstärkning            ▸  Av · +6 dB · +12 dB · +18 dB · Auto
-  Känslighet              ▸  Låg · Normal · Hög
-  Modell                  ▸  ✓ pianissimo-sv-Q8_0
+  Input Gain              ▸  Off · +6 dB · +12 dB · +18 dB · Auto
+  Sensitivity             ▸  Low · Normal · High
+  Model                   ▸  ✓ pianissimo-sv-Q8_0
                              kb-whisper-small-q5_0
                              kb-whisper-medium-q5_0
                              kb-whisper-large-q5_0
                              ──────
-                             Välj fil…
-  Språk                   ▸  ✓ Svenska · Automatiskt
-  Avslutande mellanslag      (bock)
-  Ordlista: 12 termer…       (öppnar config.toml)
+                             Choose File…
+  Language                ▸  ✓ Swedish · Auto-Detect
+  Trailing Space             (checkbox)
+  Vocabulary: 12 terms…      (opens config.toml)
 ─────────────────────────────
-  Pausa diktering            (bock)
-  Starta vid inloggning      (bock)
+  Pause Dictation            (checkbox)
+  Open at Login              (checkbox)
 ─────────────────────────────
-  Kopiera auth-token
-  Öppna config.toml…
-  Visa logg…
-  Starta om Bridge
-  Avsluta PTT Bridge
+  Copy Auth Token
+  Open config.toml…
+  Show Log…
+  Restart Bridge
+  Quit PTT Bridge
 ```
 
-- **Statusrader (bara visning):** om **Handset** är ansluten eller frånkopplad, Handsets IP, senaste batteriprocent (från `start.battery_pct`), laddad modell och senaste transkriberingslatens.
-- **Saknad Hjälpmedel-behörighet:** överst visas "⚠ Ge behörighet för Hjälpmedel…". Posten anropar `AXIsProcessTrustedWithOptions` med prompt och öppnar rätt panel i Systeminställningar. Behörigheten kontrolleras igen periodiskt tills den finns.
+- **Status rows (display only):** whether the **Handset** is connected or disconnected, the Handset's IP, the latest battery percentage (from `start.battery_pct`), the loaded model and the latest transcription latency.
+- **Missing Accessibility permission:** "⚠ Grant Accessibility Access…" is shown at the top. The item calls `AXIsProcessTrustedWithOptions` with a prompt and opens the right pane in System Settings. The permission is checked again periodically until it is granted.
 
-### Inställningar
+### Settings
 
-| Meny | `config.toml`-nyckel | Värden | Default | Tillämpas |
+| Menu | `config.toml` key | Values | Default | Applies |
 |---|---|---|---|---|
-| Förstärkning | `input_gain` | `"off"`, `"+6db"`, `"+12db"`, `"+18db"`, `"auto"` | `"off"` | Nästa **Dictation Session** |
-| Känslighet | `min_rms` | Låg `0.06` · Normal `0.04` · Hög `0.035` (eget värde i filen visas som "Eget (x)") | `0.04` | Nästa **Dictation Session** |
-| Modell | `model_path` | `.gguf`/`.bin` i modellmappen, eller valfri fil | Pianissimo | Efter laddning (hot-swap) |
-| Språk | `language` | `"sv"` · `"auto"` | `"sv"` | Nästa **Dictation Session** |
-| Avslutande mellanslag | `trailing_space` | `true`/`false` | `false` | Nästa **Dictation Session** |
-| Ordlista | `vocabulary` | Lista med egna termer, redigeras i `config.toml` | `[]` | Nästa **Dictation Session** |
-| Pausa diktering | *(sparas inte)* | – | av | Direkt |
-| Starta vid inloggning | *(`SMAppService`)* | – | på efter installation | Direkt |
+| Input Gain | `input_gain` | `"off"`, `"+6db"`, `"+12db"`, `"+18db"`, `"auto"` | `"off"` | Next **Dictation Session** |
+| Sensitivity | `min_rms` | Low `0.06` · Normal `0.04` · High `0.035` (another value in the file shows as "Custom (x)") | `0.04` | Next **Dictation Session** |
+| Model | `model_path` | `.gguf`/`.bin` in the model folder, or any file | Pianissimo | After loading (**Model Swap**) |
+| Language | `language` | `"sv"` · `"auto"` | `"sv"` | Next **Dictation Session** |
+| Trailing Space | `trailing_space` | `true`/`false` | `false` | Next **Dictation Session** |
+| Vocabulary | `vocabulary` | List of custom terms, edited in `config.toml` | `[]` | Next **Dictation Session** |
+| Pause Dictation | *(not saved)* | – | off | Immediately |
+| Open at Login | *(`SMAppService`)* | – | on after install | Immediately |
 
-Nätverksinställningarna `bind_addr`, `port` och `auth_token` redigeras bara i `config.toml` och börjar gälla efter "Starta om Bridge".
+The network settings `bind_addr`, `port` and `auth_token` are edited only in `config.toml` and take effect after "Restart Bridge".
 
-### **Input Gain** (mjukvaruförstärkning)
-- Förstärkningen läggs på i **Bridge**, på `f32`-PCM, **efter** **Silence Gate** och **före** transkriberingen. Tystnadsfiltret (`min_rms`) mäter alltså alltid den oförstärkta mikrofonnivån, så kalibreringen i [avsnitt 8](#8-verifierade-kalibreringsvärden-handset--bridge) gäller oavsett förstärkning. Att höja förstärkningen släpper därför aldrig igenom rumsbrus som tal; det är känsligheten som styr den saken.
-- Fasta steg: `+6 dB` (×2), `+12 dB` (×4) och `+18 dB` (×8). Proverna klipps hårt till `[-1.0, 1.0]`.
-- **Auto:** toppnormalisering av hela klippet till `-1 dBFS`, begränsad till högst `+24 dB` och aldrig under `0 dB` (Auto dämpar aldrig).
-- **Handset** påverkas inte: VU-metern och den analoga mikrofonförstärkningen i `ES8311` är oförändrade. Riktig mikrofonförstärkning på Handset (protokolltillägg och NVS) är en senare utökning och ingår inte i Fas 3.
+### **Input Gain** (software amplification)
+- The gain is applied in the **Bridge**, on `f32` PCM, **after** the **Silence Gate** and **before** transcription. The silence filter (`min_rms`) therefore always measures the unamplified microphone level, so the calibration in [section 8](#8-verified-calibration-values-handset--bridge) holds regardless of gain. Raising the gain never lets room noise through as speech; sensitivity controls that.
+- Fixed steps: `+6 dB` (×2), `+12 dB` (×4) and `+18 dB` (×8). Samples are hard-clipped to `[-1.0, 1.0]`.
+- **Auto:** peak-normalizes the whole clip to `-1 dBFS`, capped at `+24 dB` and never below `0 dB` (Auto never attenuates).
+- The **Handset** is not affected: the VU meter and the analog mic gain in the `ES8311` are unchanged. Real mic gain on the Handset (a protocol addition and NVS) is a later extension and not part of Phase 3.
 
-### Modellval & hot-swap
-- **Lista:** menyn listar `*.gguf` och `*.bin` i mappen där nuvarande `model_path` ligger (default `~/Library/Application Support/com.pais.handy/models/`), sorterade på namn. "Välj fil…" öppnar `NSOpenPanel`.
-- **Format:** `transcribe-cpp` 0.6 läser GGUF och whisper.cpp-`.bin` och känner av formatet på filhuvudet. Därför fungerar både `pianissimo-sv-Q8_0.gguf` (Parakeet) och `kb-whisper-*-q5_0.bin` (Whisper).
-- **Hot-swap:** den nya modellen laddas och förvärms (`0.5 s` tystnad) på en bakgrundstråd medan den gamla fortsätter att betjäna **Dictation Sessions**. När den nya är klar byts den in atomiskt mellan två sessioner och den gamla släpps. Vid fel behålls den gamla modellen, menyn visar felet och `model_path` skrivs inte.
-- **Handset** behöver inte meddelas. Modellnamnet i nästa `hello` (vid återanslutning) speglar den nya modellen.
+### Model choice & Model Swap
+- **Listing:** the menu lists `*.gguf` and `*.bin` in the folder of the current `model_path` (default `~/Library/Application Support/com.pais.handy/models/`), sorted by name. "Choose File…" opens an `NSOpenPanel`.
+- **Formats:** `transcribe-cpp` 0.6 reads GGUF and whisper.cpp `.bin` and detects the format from the file header. Both `pianissimo-sv-Q8_0.gguf` (Parakeet) and `kb-whisper-*-q5_0.bin` (Whisper) therefore work.
+- **Model Swap:** the new model is loaded and warmed up (`0.5 s` of silence) on a background thread while the old one keeps serving **Dictation Sessions**. When the new one is ready, it is swapped in atomically between two sessions and the old one is released. On failure the old model is kept, the menu shows the error, and `model_path` is not written.
+- The **Handset** does not need to be told. The model name in the next `hello` (on reconnect) reflects the new model.
 
-### Ordlista (egna termer)
-- `vocabulary = ["Klang", "StickS3", …]` skickas som `RunOptions::vocabulary` i prioritetsordning.
-- Stödet beror på modellen: Bridge frågar `model.supports(Feature::Vocabulary)` efter varje modellbyte. Om stöd saknas visas menyraden som "Ordlista: stöds inte av <modell>" (gråad) och listan skickas inte, så transcribe.cpp inte loggar varningar.
+### Vocabulary (custom terms)
+- `vocabulary = ["Klang", "StickS3", …]` is passed as `RunOptions::vocabulary`, in priority order.
+- Support depends on the model: the Bridge asks `model.supports(Feature::Vocabulary)` after every Model Swap. Without support the menu row reads "Vocabulary: not supported by <model>" (disabled) and the list is not passed, so transcribe.cpp does not log warnings.
 
-### Pausa diktering
-När diktering är pausad stänger **Bridge** sin WebSocket-lyssnare och avregistrerar mDNS-tjänsten. **Handset** visar då *offline* (röd prick) genom sitt befintliga beteende, så det behövs ingen protokolländring. När pausen hävs öppnas lyssnaren och mDNS-annonseringen startar igen.
+### Pause Dictation
+While dictation is paused, the **Bridge** closes its WebSocket listener and unregisters the mDNS service. The **Handset** then shows *offline* (red dot) through its existing behaviour, so no protocol change is needed. When the pause is lifted, the listener opens and mDNS advertising starts again.
 
-### Konfiguration & persistens
-- `~/.config/ptt-m5-diktamen/config.toml` är fortfarande den enda sanningskällan. Ändringar från menyn skrivs tillbaka med `toml_edit`, så användarens kommentarer och ordning bevaras.
-- Bridge bevakar filen och laddar om när den ändras utifrån. Ogiltig TOML loggas, visas i menyn, och den senast giltiga konfigurationen fortsätter att gälla.
-- Saknas filen vid första start skapas den från defaultvärden med en slumpad `auth_token`. Menyn visar "Kopiera auth-token" så att token kan föras över till Handsets `secrets.h`.
+### Configuration & persistence
+- `~/.config/ptt-m5-diktamen/config.toml` is still the single source of truth. Changes from the menu are written back with `toml_edit`, so the user's comments and ordering are kept.
+- The Bridge watches the file and reloads when it changes from outside. Invalid TOML is logged and shown in the menu, and the last valid configuration stays in effect.
+- If the file is missing at first start, it is created from defaults with a random `auth_token`. The menu shows "Copy Auth Token" so the token can be transferred to the Handset's `secrets.h`.
 
-### Loggning
-Utan `launchd` finns ingen stdout-omdirigering, så appen skriver själv `tracing`-loggen till `~/Library/Logs/ptt-bridge.log` (samma sökväg som idag). Filen roteras vid `10 MB` och en tidigare fil behålls. "Visa logg…" öppnar filen i Console.app.
+### Logging
+Without `launchd` there is no stdout redirection, so the app writes the `tracing` log to `~/Library/Logs/ptt-bridge.log` itself (the same path as before). The file is rotated at `10 MB`, keeping one previous file. "Show Log…" opens the file in Console.app.
 
-### Installation, signering & start vid inloggning
-- **Installation:** `bridge/scripts/install-app.sh` bygger `--release`, sätter ihop `PTT Bridge.app` från `bridge/macos/Info.plist` och ikonen, signerar, kopierar till `/Applications` med `ditto`, stoppar och tar bort den gamla LaunchAgent (`launchctl bootout` + radera plisten) och startar appen. Första starten från `/Applications` slår på start vid inloggning; slås den av i menyn förblir den av.
-- **Signering:** med en fast identitet (`PTT_SIGN_IDENTITY`, t.ex. `Apple Development: …`) och ett stabilt bundle-ID. Då knyts Hjälpmedel-behörigheten till appens designated requirement och finns kvar efter ombyggnad. Ad hoc-signering (`-`) är tillåten men skriptet varnar för att behörigheten kan behöva ges på nytt efter varje bygge.
-- **Start vid inloggning:** `SMAppService.mainApp` (`register`/`unregister`) ersätter `launchd`-plisten. Bocken i menyn speglar `SMAppService.status` och visas bara när appen körs från `/Applications`. Kräver macOS godkännande visas "Starta vid inloggning: godkänn i Systeminställningar…", som öppnar Inloggningsobjekt. Eftersom `KeepAlive` försvinner startar ett krascherat Bridge inte om automatiskt. Det är accepterat (se ADR-0001).
-- `bridge/launchd/` är borttagen sedan appen verifierats. Headless-läget kan fortfarande köras från terminalen.
+### Installation, signing & start at login
+- **Installation:** `bridge/scripts/install-app.sh` builds `--release`, assembles `PTT Bridge.app` from `bridge/macos/Info.plist` and the icon, signs it, copies it to `/Applications` with `ditto`, stops and removes the old LaunchAgent (`launchctl bootout` + delete the plist) and starts the app. The first launch from `/Applications` turns on start at login; if it is turned off in the menu, it stays off.
+- **Signing:** with a fixed identity (`PTT_SIGN_IDENTITY`, e.g. `Apple Development: …`) and a stable bundle ID. The Accessibility permission is then tied to the app's designated requirement and survives rebuilds. Ad hoc signing (`-`) is allowed, but the script warns that the permission may have to be granted again after every build.
+- **Start at login:** `SMAppService.mainApp` (`register`/`unregister`) replaces the `launchd` plist. The checkbox in the menu reflects `SMAppService.status` and is shown only when the app runs from `/Applications`. When macOS requires approval, the row reads "Open at Login: Approve in System Settings…" and opens Login Items. Since `KeepAlive` is gone, a crashed Bridge is not restarted automatically. That is accepted (see ADR-0001).
+- `bridge/launchd/` was removed once the app was verified. Headless mode can still be run from the terminal.
 
-### Utanför Fas 3 (Bridge-appen)
-- Riktig mikrofonförstärkning på Handset (`ES8311` PGA) och **Chirp**-volym inställd från Bridge.
-- Inställningsfönster (SwiftUI eller AppKit); allt ryms i **Status Menu** och `config.toml`.
-- Notarisering och distribution till andra användare.
-- Smart-läge, Deep Sleep och IMU-väckning (fortfarande separata Fas 3-spår).
+### Outside Phase 3 (the Bridge app)
+- Real mic gain on the Handset (`ES8311` PGA) and **Chirp** volume set from the Bridge.
+- A settings window (SwiftUI or AppKit); everything fits in the **Status Menu** and `config.toml`.
+- Notarization and distribution to other users.
+- Smart mode, Deep Sleep and IMU wake (still separate Phase 3 tracks).

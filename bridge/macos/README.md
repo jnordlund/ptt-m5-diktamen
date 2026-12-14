@@ -2,7 +2,7 @@
 
 The **Bridge** runs as a menu bar app, `/Applications/PTT Bridge.app`, with a
 walkie-talkie icon in the **Status Menu**. It starts at login through
-`SMAppService` (the "Starta vid inloggning" checkbox). There is no Dock icon and
+`SMAppService` (the "Open at Login" checkbox). There is no Dock icon and
 no terminal window.
 
 ## Install or update
@@ -53,8 +53,8 @@ Settings → Accounts.
 
 ## Granting Accessibility (once)
 
-Pasting needs Accessibility. On the first launch, the menu shows "⚠ Ge
-behörighet för Hjälpmedel…". Choose it, then turn on **PTT Bridge** under
+Pasting needs Accessibility. On the first launch, the menu shows "⚠ Grant
+Accessibility Access…". Choose it, then turn on **PTT Bridge** under
 **System Settings → Privacy & Security → Accessibility**.
 
 If you used the old LaunchAgent, also remove its `ptt-bridge` entry there and
@@ -62,18 +62,18 @@ delete `~/.local/bin/ptt-bridge`.
 
 ## Start at login
 
-"Starta vid inloggning" in the **Status Menu** registers or unregisters the
+"Open at Login" in the **Status Menu** registers or unregisters the
 app with `SMAppService.mainApp`. The checkbox shows only when the app runs
-from `/Applications`. If macOS wants your approval, the row reads "Starta vid
-inloggning: godkänn i Systeminställningar…" and opens **Login Items**.
+from `/Applications`. If macOS wants your approval, the row reads "Open at
+Login: Approve in System Settings…" and opens **Login Items**.
 
 A crashed **Bridge** is not restarted automatically (ADR-0001). Open the app
 again, or log out and back in.
 
 ## Logs and configuration
 
-- Log: `~/Library/Logs/ptt-bridge.log` ("Visa logg…" in the menu).
-- Config: `~/.config/ptt-m5-diktamen/config.toml` ("Öppna config.toml…").
+- Log: `~/Library/Logs/ptt-bridge.log` ("Show Log…" in the menu).
+- Config: `~/.config/ptt-m5-diktamen/config.toml` ("Open config.toml…").
 
 ## Development
 
