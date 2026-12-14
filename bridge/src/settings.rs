@@ -9,7 +9,7 @@
 use crate::config::{Config, ConfigError, InputGain};
 use notify::{RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::watch;
@@ -37,23 +37,28 @@ pub enum SettingsError {
 /// A shared handle to the currently effective [`Config`].
 #[derive(Debug, Clone)]
 pub struct LiveConfig {
-    inner: Arc<RwLock<Arc<Config>>>,
+    inner: Arc<watch::Sender<Arc<Config>>>,
 }
 
 impl LiveConfig {
     pub fn new(config: Config) -> Self {
         Self {
-            inner: Arc::new(RwLock::new(Arc::new(config))),
+            inner: Arc::new(watch::Sender::new(Arc::new(config))),
         }
     }
 
     /// Snapshot of the current settings. Cheap; take one per Dictation Session.
     pub fn get(&self) -> Arc<Config> {
-        Arc::clone(&self.inner.read().expect("live config lock poisoned"))
+        Arc::clone(&self.inner.borrow())
+    }
+
+    /// Notified whenever the effective settings are replaced.
+    pub fn subscribe(&self) -> watch::Receiver<Arc<Config>> {
+        self.inner.subscribe()
     }
 
     fn set(&self, config: Config) {
-        *self.inner.write().expect("live config lock poisoned") = Arc::new(config);
+        self.inner.send_replace(Arc::new(config));
     }
 }
 

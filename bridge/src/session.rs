@@ -1,10 +1,11 @@
 use crate::config::Config;
 use crate::gain::apply_input_gain;
+use crate::model::TranscriberSlot;
 use crate::paster::Paster;
 use crate::protocol::{BridgeMessage, EmptyReason, ErrorCode, EXPECTED_SAMPLE_RATE};
 use crate::settings::LiveConfig;
 use crate::status::{BridgeEvent, EventSink, SessionOutcome};
-use crate::transcriber::{compute_rms, pcm_i16_le_to_f32, Transcriber};
+use crate::transcriber::{compute_rms, pcm_i16_le_to_f32, TranscribeOptions, Transcriber};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -23,7 +24,7 @@ pub enum WorkerJob {
 pub async fn run_worker(
     mut rx: mpsc::UnboundedReceiver<WorkerJob>,
     config: LiveConfig,
-    transcriber: Arc<dyn Transcriber>,
+    transcribers: TranscriberSlot,
     paster: Arc<dyn Paster>,
     events: EventSink,
 ) {
@@ -37,7 +38,8 @@ pub async fn run_worker(
                 // Settings are read per Dictation Session so Status Menu and
                 // config.toml changes apply to the next session.
                 let cfg = config.get();
-                let tr = Arc::clone(&transcriber);
+                // Resolved per session too, so a model hot-swap lands between sessions.
+                let tr = transcribers.get();
                 let ps = Arc::clone(&paster);
 
                 let response = tokio::task::spawn_blocking(move || {
@@ -117,7 +119,16 @@ fn process_dictation_session(
     apply_input_gain(&mut pcm_f32, config.input_gain);
 
     let started = Instant::now();
-    match transcriber.transcribe(&pcm_f32, config.language_hint()) {
+    let options = TranscribeOptions {
+        language: config.language_hint(),
+        // Models without vocabulary support would only log warnings about it.
+        vocabulary: if transcriber.supports_vocabulary() {
+            &config.vocabulary
+        } else {
+            &[]
+        },
+    };
+    match transcriber.transcribe(&pcm_f32, &options) {
         Ok(raw_text) => {
             let text = raw_text.trim().to_string();
             if text.is_empty() {

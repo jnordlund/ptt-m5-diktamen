@@ -1,9 +1,9 @@
-use crate::config::Config;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
 use thiserror::Error;
 use tracing::info;
-use transcribe_cpp::{Model, RunOptions, Session};
+use transcribe_cpp::{Feature, Model, RunOptions, Session};
 
 #[derive(Debug, Error)]
 pub enum TranscribeError {
@@ -13,45 +13,70 @@ pub enum TranscribeError {
     Inference(String),
 }
 
+/// Per-run options for [`Transcriber::transcribe`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TranscribeOptions<'a> {
+    /// ISO hint (e.g. `"sv"`), or `None` to autodetect.
+    pub language: Option<&'a str>,
+    /// Custom terms in priority order; empty unless the model supports them.
+    pub vocabulary: &'a [String],
+}
+
 pub trait Transcriber: Send + Sync {
     fn model_name(&self) -> &str;
-    /// `language` is an ISO hint (e.g. `"sv"`), or `None` to autodetect.
+    /// Whether the model accepts [`TranscribeOptions::vocabulary`].
+    fn supports_vocabulary(&self) -> bool {
+        false
+    }
     fn transcribe(
         &self,
         pcm_f32: &[f32],
-        language: Option<&str>,
+        options: &TranscribeOptions,
     ) -> Result<String, TranscribeError>;
 }
 
-pub struct PianissimoTranscriber {
+/// The model name shown in the Status Menu and sent in `hello`: the file stem.
+pub fn model_name_of(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// A local `transcribe-cpp` model on Metal: GGUF (e.g. Parakeet) or a
+/// whisper.cpp `.bin`; the format is detected from the file header.
+pub struct LocalTranscriber {
     model_name: String,
+    vocabulary: bool,
     _model: Model,
     session: Mutex<Session>,
 }
 
-impl PianissimoTranscriber {
-    pub fn load_and_warmup(config: &Config) -> Result<Self, TranscribeError> {
-        let path_str = config.model_path.to_string_lossy().to_string();
-        let model_name = config
-            .model_path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "pianissimo".to_string());
+impl LocalTranscriber {
+    /// Load `path` and warm it up with 0.5 s of silence.
+    pub fn load_and_warmup(path: &Path, language: Option<&str>) -> Result<Self, TranscribeError> {
+        let load_err = |err: transcribe_cpp::Error| TranscribeError::Load {
+            path: path.display().to_string(),
+            message: err.to_string(),
+        };
+        let model_name = model_name_of(path);
 
         let t0 = Instant::now();
-        let model = Model::load(&config.model_path).map_err(|err| TranscribeError::Load {
-            path: path_str.clone(),
-            message: err.to_string(),
-        })?;
-        let mut session = model.session().map_err(|err| TranscribeError::Load {
-            path: path_str,
-            message: err.to_string(),
-        })?;
-        info!("Loaded {model_name} in {} ms", t0.elapsed().as_millis());
+        let model = Model::load(path).map_err(load_err)?;
+        let mut session = model.session().map_err(load_err)?;
+        let vocabulary = model.supports(Feature::Vocabulary);
+        info!(
+            "Loaded {model_name} in {} ms (vocabulary {})",
+            t0.elapsed().as_millis(),
+            if vocabulary {
+                "supported"
+            } else {
+                "not supported"
+            }
+        );
 
         let warmup_pcm = vec![0.0f32; 8_000]; // 0.5 s @ 16 kHz
         let opts = RunOptions {
-            language: config.language_hint().map(str::to_string),
+            language: language.map(str::to_string),
             ..Default::default()
         };
         let t1 = Instant::now();
@@ -65,28 +90,34 @@ impl PianissimoTranscriber {
 
         Ok(Self {
             model_name,
+            vocabulary,
             _model: model,
             session: Mutex::new(session),
         })
     }
 }
 
-impl Transcriber for PianissimoTranscriber {
+impl Transcriber for LocalTranscriber {
     fn model_name(&self) -> &str {
         &self.model_name
+    }
+
+    fn supports_vocabulary(&self) -> bool {
+        self.vocabulary
     }
 
     fn transcribe(
         &self,
         pcm_f32: &[f32],
-        language: Option<&str>,
+        options: &TranscribeOptions,
     ) -> Result<String, TranscribeError> {
         let mut session = self
             .session
             .lock()
             .map_err(|err| TranscribeError::Inference(format!("session lock poisoned: {err}")))?;
         let opts = RunOptions {
-            language: language.map(str::to_string),
+            language: options.language.map(str::to_string),
+            vocabulary: options.vocabulary.to_vec(),
             ..Default::default()
         };
         let result = session

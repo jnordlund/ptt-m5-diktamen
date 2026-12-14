@@ -14,6 +14,7 @@ fn ready_model() -> StatusModel {
     m.apply(&BridgeEvent::AccessibilityTrusted(true));
     m.apply(&BridgeEvent::ModelLoaded {
         name: "pianissimo-sv-Q8_0".into(),
+        vocabulary_supported: false,
     });
     m
 }
@@ -193,4 +194,63 @@ fn menu_action_tags_round_trip() {
         assert_eq!(MenuAction::from_tag(action.tag()), Some(action));
     }
     assert_eq!(MenuAction::from_tag(0), None);
+}
+
+#[test]
+fn model_hot_swap_shows_loading_then_the_new_model() {
+    let mut m = ready_model();
+    m.apply(&BridgeEvent::ModelLoading {
+        name: "kb-whisper-small-q5_0".into(),
+    });
+    assert_eq!(m.icon(), StatusIcon::LoadingModel);
+    assert_eq!(
+        info_rows(&m)[1],
+        "Modell: pianissimo-sv-Q8_0 · laddar kb-whisper-small-q5_0…"
+    );
+    m.apply(&BridgeEvent::SessionStarted { session_id: 1 });
+    assert_eq!(
+        m.icon(),
+        StatusIcon::Session,
+        "the old model keeps serving sessions"
+    );
+    m.apply(&BridgeEvent::SessionFinished {
+        session_id: 1,
+        outcome: SessionOutcome::Transcribed { latency_ms: 300 },
+    });
+
+    m.apply(&BridgeEvent::ModelLoaded {
+        name: "kb-whisper-small-q5_0".into(),
+        vocabulary_supported: true,
+    });
+    assert_eq!(m.icon(), StatusIcon::Ready);
+    assert!(m.vocabulary_supported);
+    assert_eq!(
+        info_rows(&m)[1],
+        "Modell: kb-whisper-small-q5_0 · senast 300 ms"
+    );
+}
+
+#[test]
+fn failed_model_swap_needs_attention_until_the_next_attempt() {
+    let mut m = ready_model();
+    m.apply(&BridgeEvent::ModelLoading {
+        name: "notes".into(),
+    });
+    m.apply(&BridgeEvent::ModelLoadFailed {
+        path: "/models/notes.bin".into(),
+        message: "failed to load model /models/notes.bin: bad magic".into(),
+    });
+    assert_eq!(m.icon(), StatusIcon::NeedsAttention);
+    let rows = info_rows(&m);
+    assert!(
+        rows[0].starts_with("⚠ Kunde inte byta modell: notes: failed to load model"),
+        "{rows:?}"
+    );
+    assert!(rows.contains(&"Modell: pianissimo-sv-Q8_0".to_string()));
+
+    m.apply(&BridgeEvent::ModelLoading {
+        name: "kb-whisper-small-q5_0".into(),
+    });
+    assert_eq!(m.icon(), StatusIcon::LoadingModel);
+    assert!(!info_rows(&m).iter().any(|r| r.starts_with('⚠')));
 }
