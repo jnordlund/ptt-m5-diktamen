@@ -135,6 +135,19 @@ pub enum MenuAction {
     OpenConfig,
     SetPaused(bool),
     CopyAuthToken,
+    /// Register or unregister the installed app as a login item.
+    SetLaunchAtLogin(bool),
+    /// Open Login Items in System Settings, where macOS asks for approval.
+    OpenLoginItemsSettings,
+}
+
+/// Whether the installed app starts at login (`SMAppService.mainApp.status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginItem {
+    Enabled,
+    Disabled,
+    /// Registered, but the user has not approved it in System Settings yet.
+    RequiresApproval,
 }
 
 /// One clickable or read-only row. Items without an action render disabled.
@@ -236,6 +249,8 @@ pub struct StatusModel {
     pub paused: bool,
     /// Why the last un-pause failed, until pause is toggled again.
     pub resume_error: Option<String>,
+    /// `None` unless running as the installed app; set by the UI before rendering.
+    pub login_item: Option<LoginItem>,
 }
 
 impl Default for StatusModel {
@@ -257,6 +272,7 @@ impl Default for StatusModel {
             settings: SettingsStatus::default(),
             paused: false,
             resume_error: None,
+            login_item: None,
         }
     }
 }
@@ -401,7 +417,14 @@ impl StatusModel {
                 MenuEntry::action("Pausa diktering", MenuAction::SetPaused(!self.paused))
                     .checked(self.paused),
             );
+        }
+        if let Some(login_item) = self.login_item {
+            entries.push(login_item_row(login_item));
+        }
+        if settings.is_some() || self.login_item.is_some() {
             entries.push(MenuEntry::Separator);
+        }
+        if settings.is_some() {
             entries.push(MenuEntry::action(
                 "Kopiera auth-token",
                 MenuAction::CopyAuthToken,
@@ -544,5 +567,21 @@ fn one_line(msg: &str) -> String {
     } else {
         let cut: String = first.chars().take(MAX_MESSAGE_CHARS - 1).collect();
         format!("{cut}…")
+    }
+}
+
+fn login_item_row(login_item: LoginItem) -> MenuEntry {
+    match login_item {
+        LoginItem::Enabled => {
+            MenuEntry::action("Starta vid inloggning", MenuAction::SetLaunchAtLogin(false))
+                .checked(true)
+        }
+        LoginItem::Disabled => {
+            MenuEntry::action("Starta vid inloggning", MenuAction::SetLaunchAtLogin(true))
+        }
+        LoginItem::RequiresApproval => MenuEntry::action(
+            "Starta vid inloggning: godkänn i Systeminställningar…",
+            MenuAction::OpenLoginItemsSettings,
+        ),
     }
 }
