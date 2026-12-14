@@ -10,6 +10,37 @@ pub const DEFAULT_MIN_RMS: f32 = 0.04;
 pub const DEFAULT_MAX_DURATION_S: u64 = 60;
 pub const DEFAULT_RESTORE_DELAY_MS: u64 = 150;
 pub const DEFAULT_TRAILING_SPACE: bool = false;
+/// `language` value that lets the model autodetect the spoken language.
+pub const AUTO_LANGUAGE: &str = "auto";
+
+/// Software amplification applied after the Silence Gate (see `spec.md` §9).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum InputGain {
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "+6db")]
+    Plus6Db,
+    #[serde(rename = "+12db")]
+    Plus12Db,
+    #[serde(rename = "+18db")]
+    Plus18Db,
+    #[serde(rename = "auto")]
+    Auto,
+}
+
+impl InputGain {
+    /// The `config.toml` spelling of this value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InputGain::Off => "off",
+            InputGain::Plus6Db => "+6db",
+            InputGain::Plus12Db => "+12db",
+            InputGain::Plus18Db => "+18db",
+            InputGain::Auto => "auto",
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -38,6 +69,8 @@ pub struct Config {
     pub max_duration_s: u64,
     pub restore_delay_ms: u64,
     pub trailing_space: bool,
+    pub input_gain: InputGain,
+    pub vocabulary: Vec<String>,
 }
 
 impl Default for Config {
@@ -53,6 +86,8 @@ impl Default for Config {
             max_duration_s: DEFAULT_MAX_DURATION_S,
             restore_delay_ms: DEFAULT_RESTORE_DELAY_MS,
             trailing_space: DEFAULT_TRAILING_SPACE,
+            input_gain: InputGain::default(),
+            vocabulary: Vec::new(),
         }
     }
 }
@@ -81,6 +116,15 @@ impl Config {
         }
         cfg.model_path = expand_tilde(&cfg.model_path);
         Ok(cfg)
+    }
+
+    /// Language hint for the transcriber: `None` when `language = "auto"`.
+    pub fn language_hint(&self) -> Option<&str> {
+        if self.language.eq_ignore_ascii_case(AUTO_LANGUAGE) {
+            None
+        } else {
+            Some(&self.language)
+        }
     }
 }
 

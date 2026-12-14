@@ -6,7 +6,7 @@ port = 8765
 auth_token = "replace-with-a-random-secret-token"
 
 model_path = "/Users/jnordlund/Library/Application Support/com.pais.handy/models/pianissimo-sv-Q8_0.gguf"
-language = "sv"
+language = "sv"            # "auto" lets the model detect the language
 
 min_duration_ms = 250
 min_rms = 0.04

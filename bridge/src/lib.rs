@@ -1,7 +1,13 @@
+#[cfg(target_os = "macos")]
+pub mod app;
 pub mod config;
+pub mod logging;
 pub mod mdns;
 pub mod paster;
 pub mod protocol;
+pub mod service;
 pub mod session;
+pub mod settings;
+pub mod status;
 pub mod transcriber;
 pub mod ws;

@@ -1,6 +1,9 @@
 use futures_util::{SinkExt, StreamExt};
 use ptt_bridge::config::Config;
 use ptt_bridge::paster::{PasteError, Paster};
+use ptt_bridge::protocol::EmptyReason;
+use ptt_bridge::settings::{Setting, SettingsStore};
+use ptt_bridge::status::{BridgeEvent, SessionOutcome};
 use ptt_bridge::transcriber::{TranscribeError, Transcriber};
 use ptt_bridge::ws::Bridge;
 use std::collections::VecDeque;
@@ -9,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
@@ -543,5 +547,126 @@ async fn enter_message_reports_paste_failed_when_paster_errors() {
     assert!(reply.get("session_id").is_none());
     assert_eq!(reply["code"], "paste_failed");
 
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn worker_reads_live_settings_per_dictation_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "bind_addr = \"127.0.0.1\"\nport = 0\nauth_token = \"top-secret\"\n",
+    )
+    .unwrap();
+    let (store, _) = SettingsStore::load_or_create(&path).unwrap();
+
+    let (fake, _) = FakeTranscriber::new("fake-pianissimo", "Hej.");
+    let (paster, pasted) = FakePaster::new();
+    let bridge = Bridge::bind(store.live(), Arc::new(fake), Arc::new(paster))
+        .await
+        .expect("bind bridge");
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+    let (mut ws, _hello) = connect_handset(addr).await;
+    let pcm = synth_sine_pcm_i16(8_000, 8_000);
+
+    stream_dictation_session(&mut ws, 1, &pcm).await;
+    assert_eq!(recv_json(&mut ws).await["type"], "result");
+
+    store.update(Setting::TrailingSpace(true)).unwrap();
+    stream_dictation_session(&mut ws, 2, &pcm).await;
+    assert_eq!(recv_json(&mut ws).await["type"], "result");
+
+    store.update(Setting::MinRms(0.9)).unwrap();
+    stream_dictation_session(&mut ws, 3, &pcm).await;
+    let reply = recv_json(&mut ws).await;
+    assert_eq!(reply["type"], "empty");
+    assert_eq!(reply["reason"], "silence");
+
+    assert_eq!(*pasted.lock().unwrap(), vec!["Hej.", "Hej. "]);
+    handle.shutdown().await;
+}
+
+async fn next_event(rx: &mut mpsc::UnboundedReceiver<BridgeEvent>) -> BridgeEvent {
+    tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("event within 2 s")
+        .expect("event channel open")
+}
+
+#[tokio::test]
+async fn emits_status_events_for_handset_and_dictation_sessions() {
+    let (fake, _) = FakeTranscriber::new("fake-pianissimo", "Hej.");
+    let (paster, _) = FakePaster::new();
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let bridge = Bridge::bind(test_config(), Arc::new(fake), Arc::new(paster))
+        .await
+        .expect("bind bridge")
+        .with_events(events_tx);
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+
+    let (mut ws, _hello) = connect_handset(addr).await;
+    let BridgeEvent::HandsetConnected { peer } = next_event(&mut events).await else {
+        panic!("expected HandsetConnected first");
+    };
+    assert!(peer.ip().is_loopback());
+
+    stream_dictation_session(&mut ws, 5, &synth_sine_pcm_i16(8_000, 8_000)).await;
+    assert_eq!(next_event(&mut events).await, BridgeEvent::Battery { pct: 84 });
+    assert_eq!(
+        next_event(&mut events).await,
+        BridgeEvent::SessionStarted { session_id: 5 }
+    );
+    let BridgeEvent::SessionFinished {
+        session_id: 5,
+        outcome: SessionOutcome::Transcribed { .. },
+    } = next_event(&mut events).await
+    else {
+        panic!("expected a transcribed SessionFinished");
+    };
+    assert_eq!(recv_json(&mut ws).await["type"], "result");
+
+    stream_dictation_session(&mut ws, 6, &synth_sine_pcm_i16(100, 8_000)).await;
+    assert_eq!(next_event(&mut events).await, BridgeEvent::Battery { pct: 84 });
+    assert_eq!(
+        next_event(&mut events).await,
+        BridgeEvent::SessionStarted { session_id: 6 }
+    );
+    assert_eq!(
+        next_event(&mut events).await,
+        BridgeEvent::SessionFinished {
+            session_id: 6,
+            outcome: SessionOutcome::Empty(EmptyReason::TooShort),
+        }
+    );
+    assert_eq!(recv_json(&mut ws).await["type"], "empty");
+
+    ws.send(Message::Text(
+        r#"{"type":"start","session_id":7,"sample_rate":16000}"#.into(),
+    ))
+    .await
+    .unwrap();
+    ws.send(Message::Text(r#"{"type":"cancel","session_id":7}"#.into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        next_event(&mut events).await,
+        BridgeEvent::SessionStarted { session_id: 7 }
+    );
+    assert_eq!(
+        next_event(&mut events).await,
+        BridgeEvent::SessionFinished {
+            session_id: 7,
+            outcome: SessionOutcome::Cancelled,
+        }
+    );
+
+    ws.close(None).await.unwrap();
+    assert_eq!(
+        next_event(&mut events).await,
+        BridgeEvent::HandsetDisconnected { peer }
+    );
     handle.shutdown().await;
 }
