@@ -9,6 +9,7 @@ use crate::status::{BridgeEvent, EventSink, SessionOutcome};
 use futures_util::{SinkExt, StreamExt};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -18,6 +19,12 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
+/// Drop a Handset that has sent nothing (not even its 45 s heartbeat ping) for this
+/// long. Deep sleep closes the socket cleanly, but a Handset whose battery dies, is
+/// switched off or leaves Wi-Fi range never does, and would otherwise look connected
+/// (full-strength menu bar icon) until the OS gave up on the TCP connection.
+pub const HANDSET_SILENCE_TIMEOUT: Duration = Duration::from_secs(120);
+
 pub struct Bridge {
     listener: TcpListener,
     local_addr: SocketAddr,
@@ -25,6 +32,7 @@ pub struct Bridge {
     model_slot: TranscriberSlot,
     paster: Arc<dyn Paster>,
     events: EventSink,
+    silence_timeout: Duration,
 }
 
 pub struct BridgeHandle {
@@ -69,6 +77,7 @@ struct BridgeContext {
     job_tx: mpsc::UnboundedSender<WorkerJob>,
     shutdown_rx: watch::Receiver<bool>,
     handset_slot: Arc<HandsetSlot>,
+    silence_timeout: Duration,
 }
 
 struct ActiveDictation {
@@ -97,7 +106,14 @@ impl Bridge {
             model_slot,
             paster,
             events: EventSink::default(),
+            silence_timeout: HANDSET_SILENCE_TIMEOUT,
         })
+    }
+
+    /// Override [`HANDSET_SILENCE_TIMEOUT`] (tests use a short one).
+    pub fn with_handset_silence_timeout(mut self, timeout: Duration) -> Self {
+        self.silence_timeout = timeout;
+        self
     }
 
     /// Publish [`BridgeEvent`]s (Handset connection, battery, sessions) to `tx`.
@@ -129,6 +145,7 @@ impl Bridge {
             job_tx,
             shutdown_rx: shutdown_rx.clone(),
             handset_slot: Arc::new(HandsetSlot::default()),
+            silence_timeout: self.silence_timeout,
         };
         let listener = self.listener;
 
@@ -248,9 +265,16 @@ async fn handle_handset(stream: TcpStream, peer: SocketAddr, mut ctx: BridgeCont
                 info!("Handset from {peer} replaced by newer authenticated connection");
                 break;
             }
-            next = ws_stream.next() => match next {
-                Some(f) => f,
-                None => break,
+            next = tokio::time::timeout(ctx.silence_timeout, ws_stream.next()) => match next {
+                Ok(Some(f)) => f,
+                Ok(None) => break,
+                Err(_) => {
+                    info!(
+                        "No frames from Handset {peer} for {} s; dropping the silent connection",
+                        ctx.silence_timeout.as_secs()
+                    );
+                    break;
+                }
             }
         };
 

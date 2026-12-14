@@ -775,3 +775,33 @@ fn launch_at_login_works_without_a_settings_store() {
     let entries = m.menu(None);
     assert!(item(&entries, "Open at Login").checked);
 }
+
+#[test]
+fn dims_the_ready_icon_while_no_handset_is_connected() {
+    let mut m = ready_model();
+    // Ready but nobody to dictate from (Handset asleep or out of range): dimmed.
+    assert_eq!(m.icon(), StatusIcon::Ready);
+    assert!(m.dim_icon());
+
+    let handset = peer("192.168.1.42:51234");
+    m.apply(&BridgeEvent::HandsetConnected { peer: handset });
+    assert!(!m.dim_icon());
+
+    m.apply(&BridgeEvent::HandsetDisconnected { peer: handset });
+    assert!(m.dim_icon());
+}
+
+#[test]
+fn never_dims_badged_icons_without_a_handset() {
+    // Loading, paused and needs-attention badges matter more than the Handset link
+    // and stay at full strength.
+    let mut loading_model = StatusModel::default();
+    loading_model.apply(&BridgeEvent::AccessibilityTrusted(true));
+    assert_eq!(loading_model.icon(), StatusIcon::LoadingModel);
+    assert!(!loading_model.dim_icon());
+
+    let mut untrusted = ready_model();
+    untrusted.apply(&BridgeEvent::AccessibilityTrusted(false));
+    assert_eq!(untrusted.icon(), StatusIcon::NeedsAttention);
+    assert!(!untrusted.dim_icon());
+}

@@ -348,6 +348,13 @@ impl StatusModel {
         }
     }
 
+    /// Show the Ready icon dimmed (menu bar "disabled" look) while no Handset is
+    /// connected: it is asleep or out of range, so there is nothing to dictate from.
+    /// Badged icons (loading, paused, needs attention) always stay at full strength.
+    pub fn dim_icon(&self) -> bool {
+        self.icon() == StatusIcon::Ready && self.handset.is_none()
+    }
+
     pub fn icon(&self) -> StatusIcon {
         if !self.accessibility_trusted
             || self.startup_error.is_some()
