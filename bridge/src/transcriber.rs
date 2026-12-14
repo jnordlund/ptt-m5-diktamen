@@ -20,7 +20,7 @@ pub trait Transcriber: Send + Sync {
 
 pub struct PianissimoTranscriber {
     model_name: String,
-    language: String,
+    language: Option<String>,
     _model: Model,
     session: Mutex<Session>,
 }
@@ -50,7 +50,7 @@ impl PianissimoTranscriber {
 
         let warmup_pcm = vec![0.0f32; 8_000]; // 0.5 s @ 16 kHz
         let opts = RunOptions {
-            language: Some(config.language.clone()),
+            language: config.language_hint().map(str::to_string),
             ..Default::default()
         };
         let t1 = Instant::now();
@@ -64,7 +64,7 @@ impl PianissimoTranscriber {
 
         Ok(Self {
             model_name,
-            language: config.language.clone(),
+            language: config.language_hint().map(str::to_string),
             _model: model,
             session: Mutex::new(session),
         })
@@ -82,7 +82,7 @@ impl Transcriber for PianissimoTranscriber {
             .lock()
             .map_err(|err| TranscribeError::Inference(format!("session lock poisoned: {err}")))?;
         let opts = RunOptions {
-            language: Some(self.language.clone()),
+            language: self.language.clone(),
             ..Default::default()
         };
         let result = session

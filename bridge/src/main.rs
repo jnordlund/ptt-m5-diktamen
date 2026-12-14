@@ -1,13 +1,15 @@
 use clap::Parser;
 use ptt_bridge::config::Config;
-use ptt_bridge::mdns::MdnsAdvertiser;
-use ptt_bridge::paster::{default_paster, is_accessibility_trusted};
-use ptt_bridge::transcriber::PianissimoTranscriber;
-use ptt_bridge::ws::Bridge;
-use std::path::PathBuf;
+use ptt_bridge::logging::{default_log_path, RotatingFile, MAX_LOG_BYTES};
+use ptt_bridge::service::{shutdown_signal, warn_if_accessibility_missing, RunningBridge};
+use ptt_bridge::settings::SettingsStore;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 use tracing::{error, info, warn};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{fmt, EnvFilter};
 
 #[derive(Debug, Parser)]
 #[command(name = "ptt-bridge", about = "Local macOS transcription Bridge for M5Stack StickS3")]
@@ -15,75 +17,86 @@ struct Cli {
     /// Path to config.toml (default: ~/.config/ptt-m5-diktamen/config.toml)
     #[arg(long)]
     config: Option<PathBuf>,
+
+    /// Run without the menu bar (logs to stderr only), e.g. for development.
+    #[arg(long)]
+    headless: bool,
 }
 
-#[tokio::main]
-async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
-
-    if let Err(err) = run().await {
-        error!("{err}");
-        std::process::exit(1);
-    }
-}
-
-async fn run() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> ExitCode {
     let cli = Cli::parse();
+    let headless = cli.headless || !cfg!(target_os = "macos");
+    let log_path = default_log_path();
+    init_tracing(headless, &log_path);
+
     let cfg_path = cli.config.unwrap_or_else(Config::default_config_path);
     info!("Loading configuration from {}", cfg_path.display());
-    let config = Config::from_file(&cfg_path)?;
+    let store = SettingsStore::load_or_create(&cfg_path)
+        .map(|(store, _created)| Arc::new(store))
+        .map_err(|err| {
+            error!("{err}");
+            err.to_string()
+        });
 
-    if !is_accessibility_trusted() {
-        let exe = std::env::current_exe()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| "ptt-bridge".to_string());
-        warn!(
-            "macOS Accessibility permission is NOT granted for '{exe}'. \
-             Cmd+V pasting will be blocked until you enable it in \
-             System Settings -> Privacy & Security -> Accessibility."
-        );
+    if headless {
+        return match store {
+            Ok(store) => run_headless(store),
+            Err(_) => ExitCode::FAILURE,
+        };
     }
 
-    let transcriber = Arc::new(PianissimoTranscriber::load_and_warmup(&config)?);
-    let paster = default_paster(Duration::from_millis(config.restore_delay_ms));
-    let bridge = Bridge::bind(config.clone(), transcriber, paster).await?;
-    let local_addr = bridge.local_addr();
-    info!("Bridge WebSocket listening on ws://{local_addr}/ws");
-
-    let mdns = MdnsAdvertiser::start(local_addr.port())?;
-    let handle = bridge.spawn();
-
-    wait_for_shutdown().await;
-    info!("Shutting down Bridge...");
-    mdns.shutdown();
-    handle.shutdown().await;
-    Ok(())
+    #[cfg(target_os = "macos")]
+    ptt_bridge::app::run(store, log_path);
+    ExitCode::SUCCESS
 }
 
-async fn wait_for_shutdown() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
+fn init_tracing(headless: bool, log_path: &Path) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let registry = tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt::layer().with_writer(std::io::stderr));
+    if headless {
+        registry.init();
+        return;
+    }
+    match RotatingFile::open(log_path, MAX_LOG_BYTES) {
+        Ok(file) => {
+            let file_layer = fmt::layer()
+                .with_ansi(false)
+                .with_writer(move || file.clone());
+            registry.with(file_layer).init();
+        }
+        Err(err) => {
+            registry.init();
+            warn!("cannot write log file {}: {err}", log_path.display());
+        }
+    }
+}
 
-    #[cfg(unix)]
-    let terminate = async {
-        if let Ok(mut sig) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            sig.recv().await;
+fn run_headless(store: Arc<SettingsStore>) -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(err) => {
+            error!("failed to start tokio runtime: {err}");
+            return ExitCode::FAILURE;
         }
     };
+    runtime.block_on(async move {
+        let _watcher = SettingsStore::watch(&store)
+            .map_err(|err| warn!("config.toml hot reload disabled: {err}"))
+            .ok();
+        warn_if_accessibility_missing();
 
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
-    }
+        let bridge = match RunningBridge::start(&store, None).await {
+            Ok(bridge) => bridge,
+            Err(err) => {
+                error!("{err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        shutdown_signal().await;
+        info!("Shutting down Bridge...");
+        bridge.shutdown().await;
+        ExitCode::SUCCESS
+    })
 }

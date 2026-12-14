@@ -1,4 +1,4 @@
-use ptt_bridge::config::{Config, ConfigError};
+use ptt_bridge::config::{Config, ConfigError, InputGain};
 
 #[test]
 fn parses_minimal_config_with_spec_defaults() {
@@ -58,4 +58,40 @@ fn example_config_file_parses_cleanly() {
     let cfg = Config::from_toml_str(raw).expect("config.example.toml must stay valid");
     assert_eq!(cfg.port, 8765);
     assert_eq!(cfg.language, "sv");
+}
+
+#[test]
+fn phase3_keys_default_to_off_empty_and_swedish() {
+    let cfg = Config::from_toml_str(r#"auth_token = "tok""#).expect("valid config");
+    assert_eq!(cfg.input_gain, InputGain::Off);
+    assert!(cfg.vocabulary.is_empty());
+    assert_eq!(cfg.language_hint(), Some("sv"));
+}
+
+#[test]
+fn parses_input_gain_vocabulary_and_auto_language() {
+    for (raw, expected) in [
+        ("off", InputGain::Off),
+        ("+6db", InputGain::Plus6Db),
+        ("+12db", InputGain::Plus12Db),
+        ("+18db", InputGain::Plus18Db),
+        ("auto", InputGain::Auto),
+    ] {
+        let cfg = Config::from_toml_str(&format!(
+            "auth_token = \"tok\"\ninput_gain = \"{raw}\"\nlanguage = \"auto\"\nvocabulary = [\"Klang\", \"StickS3\"]\n"
+        ))
+        .expect("valid config");
+        assert_eq!(cfg.input_gain, expected);
+        assert_eq!(cfg.input_gain.as_str(), raw);
+        assert_eq!(cfg.language_hint(), None, "\"auto\" must mean autodetect");
+        assert_eq!(cfg.vocabulary, vec!["Klang".to_string(), "StickS3".to_string()]);
+    }
+}
+
+#[test]
+fn rejects_unknown_input_gain() {
+    assert!(matches!(
+        Config::from_toml_str("auth_token = \"tok\"\ninput_gain = \"+99db\""),
+        Err(ConfigError::Parse(_))
+    ));
 }

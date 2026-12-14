@@ -1,9 +1,10 @@
-use crate::config::Config;
 use crate::paster::Paster;
 use crate::protocol::{
     BridgeMessage, ErrorCode, HandsetMessage, EXPECTED_SAMPLE_RATE, PROTOCOL_VERSION,
 };
 use crate::session::{run_worker, WorkerJob};
+use crate::settings::LiveConfig;
+use crate::status::{BridgeEvent, EventSink, SessionOutcome};
 use crate::transcriber::Transcriber;
 use futures_util::{SinkExt, StreamExt};
 use std::net::SocketAddr;
@@ -20,9 +21,10 @@ use tracing::{debug, info, warn};
 pub struct Bridge {
     listener: TcpListener,
     local_addr: SocketAddr,
-    config: Arc<Config>,
+    config: LiveConfig,
     transcriber: Arc<dyn Transcriber>,
     paster: Arc<dyn Paster>,
+    events: EventSink,
 }
 
 pub struct BridgeHandle {
@@ -61,7 +63,8 @@ impl HandsetSlot {
 
 #[derive(Clone)]
 struct BridgeContext {
-    config: Arc<Config>,
+    config: LiveConfig,
+    events: EventSink,
     transcriber: Arc<dyn Transcriber>,
     job_tx: mpsc::UnboundedSender<WorkerJob>,
     shutdown_rx: watch::Receiver<bool>,
@@ -75,20 +78,31 @@ struct ActiveDictation {
 
 impl Bridge {
     pub async fn bind(
-        config: Config,
+        config: impl Into<LiveConfig>,
         transcriber: Arc<dyn Transcriber>,
         paster: Arc<dyn Paster>,
     ) -> Result<Self, std::io::Error> {
-        let addr = format!("{}:{}", config.bind_addr, config.port);
+        let config = config.into();
+        let addr = {
+            let cfg = config.get();
+            format!("{}:{}", cfg.bind_addr, cfg.port)
+        };
         let listener = TcpListener::bind(&addr).await?;
         let local_addr = listener.local_addr()?;
         Ok(Self {
             listener,
             local_addr,
-            config: Arc::new(config),
+            config,
             transcriber,
             paster,
+            events: EventSink::default(),
         })
+    }
+
+    /// Publish [`BridgeEvent`]s (Handset connection, battery, sessions) to `tx`.
+    pub fn with_events(mut self, tx: mpsc::UnboundedSender<BridgeEvent>) -> Self {
+        self.events = EventSink::new(tx);
+        self
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -101,13 +115,15 @@ impl Bridge {
 
         let worker = tokio::spawn(run_worker(
             job_rx,
-            Arc::clone(&self.config),
+            self.config.clone(),
             Arc::clone(&self.transcriber),
             Arc::clone(&self.paster),
+            self.events.clone(),
         ));
 
         let ctx = BridgeContext {
             config: self.config,
+            events: self.events,
             transcriber: self.transcriber,
             job_tx,
             shutdown_rx: shutdown_rx.clone(),
@@ -160,7 +176,8 @@ fn verify_bearer_token(header_val: Option<&str>, expected_token: &str) -> bool {
 
 async fn handle_handset(stream: TcpStream, peer: SocketAddr, mut ctx: BridgeContext) {
     let _ = stream.set_nodelay(true);
-    let expected = ctx.config.auth_token.clone();
+    let config = ctx.config.get();
+    let expected = config.auth_token.clone();
 
     let ws_result = tokio_tungstenite::accept_hdr_async(
         stream,
@@ -190,6 +207,7 @@ async fn handle_handset(stream: TcpStream, peer: SocketAddr, mut ctx: BridgeCont
 
     let mut displaced_rx = ctx.handset_slot.claim();
     info!("Handset connected from {peer}");
+    ctx.events.emit(BridgeEvent::HandsetConnected { peer });
 
     let (mut ws_sink, mut ws_stream) = ws.split();
     let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<BridgeMessage>();
@@ -214,7 +232,7 @@ async fn handle_handset(stream: TcpStream, peer: SocketAddr, mut ctx: BridgeCont
         let _ = ws_sink.send(Message::Close(None)).await;
     });
 
-    let max_bytes = (EXPECTED_SAMPLE_RATE as usize) * 2 * (ctx.config.max_duration_s as usize);
+    let max_bytes = (EXPECTED_SAMPLE_RATE as usize) * 2 * (config.max_duration_s as usize);
     let mut active: Option<ActiveDictation> = None;
 
     loop {
@@ -237,7 +255,7 @@ async fn handle_handset(stream: TcpStream, peer: SocketAddr, mut ctx: BridgeCont
 
         match frame {
             Ok(Message::Text(txt)) => {
-                handle_control_message(&txt, &mut active, &ctx.job_tx, &reply_tx);
+                handle_control_message(&txt, &mut active, &ctx.job_tx, &reply_tx, &ctx.events);
             }
             Ok(Message::Binary(bytes)) => {
                 if let Some(sess) = active.as_mut() {
@@ -257,9 +275,16 @@ async fn handle_handset(stream: TcpStream, peer: SocketAddr, mut ctx: BridgeCont
         }
     }
 
+    if let Some(abandoned) = active.take() {
+        ctx.events.emit(BridgeEvent::SessionFinished {
+            session_id: abandoned.session_id,
+            outcome: SessionOutcome::Cancelled,
+        });
+    }
     drop(reply_tx);
     let _ = writer.await;
     info!("Handset disconnected from {peer}");
+    ctx.events.emit(BridgeEvent::HandsetDisconnected { peer });
 }
 
 fn handle_control_message(
@@ -267,6 +292,7 @@ fn handle_control_message(
     active: &mut Option<ActiveDictation>,
     job_tx: &mpsc::UnboundedSender<WorkerJob>,
     reply_tx: &mpsc::UnboundedSender<BridgeMessage>,
+    events: &EventSink,
 ) {
     match serde_json::from_str::<HandsetMessage>(txt) {
         Ok(HandsetMessage::Start {
@@ -283,6 +309,10 @@ fn handle_control_message(
                 return;
             }
             debug!("Dictation Session {session_id} started (battery={battery_pct:?})");
+            if let Some(pct) = battery_pct {
+                events.emit(BridgeEvent::Battery { pct });
+            }
+            events.emit(BridgeEvent::SessionStarted { session_id });
             *active = Some(ActiveDictation {
                 session_id,
                 pcm_bytes: Vec::with_capacity(64 * 1024),
@@ -311,6 +341,10 @@ fn handle_control_message(
             if active.as_ref().map(|s| s.session_id) == Some(session_id) {
                 debug!("Dictation Session {session_id} cancelled");
                 *active = None;
+                events.emit(BridgeEvent::SessionFinished {
+                    session_id,
+                    outcome: SessionOutcome::Cancelled,
+                });
             }
         }
         Ok(HandsetMessage::Enter) => {

@@ -1,6 +1,8 @@
 use crate::config::Config;
 use crate::paster::Paster;
 use crate::protocol::{BridgeMessage, EmptyReason, ErrorCode, EXPECTED_SAMPLE_RATE};
+use crate::settings::LiveConfig;
+use crate::status::{BridgeEvent, EventSink, SessionOutcome};
 use crate::transcriber::{compute_rms, pcm_i16_le_to_f32, Transcriber};
 use std::sync::Arc;
 use std::time::Instant;
@@ -19,9 +21,10 @@ pub enum WorkerJob {
 
 pub async fn run_worker(
     mut rx: mpsc::UnboundedReceiver<WorkerJob>,
-    config: Arc<Config>,
+    config: LiveConfig,
     transcriber: Arc<dyn Transcriber>,
     paster: Arc<dyn Paster>,
+    events: EventSink,
 ) {
     while let Some(job) = rx.recv().await {
         match job {
@@ -30,7 +33,9 @@ pub async fn run_worker(
                 pcm_bytes,
                 reply_tx,
             } => {
-                let cfg = Arc::clone(&config);
+                // Settings are read per Dictation Session so Status Menu and
+                // config.toml changes apply to the next session.
+                let cfg = config.get();
                 let tr = Arc::clone(&transcriber);
                 let ps = Arc::clone(&paster);
 
@@ -50,6 +55,12 @@ pub async fn run_worker(
                     message: err.to_string(),
                 });
 
+                if let Some(outcome) = SessionOutcome::from_reply(&response) {
+                    events.emit(BridgeEvent::SessionFinished {
+                        session_id,
+                        outcome,
+                    });
+                }
                 let _ = reply_tx.send(response);
             }
             WorkerJob::Enter { reply_tx } => {
