@@ -29,14 +29,14 @@ bool allow_light_sleep(const LightSleepInputs& in) {
     return !in.screen_awake && !in.audio_active && in.session_quiescent && !in.external_power;
 }
 
-RadioSleepPolicy::RadioSleepPolicy(uint32_t sleep_after_idle_ms)
+IdleSleepPolicy::IdleSleepPolicy(uint32_t sleep_after_idle_ms)
     : sleep_after_idle_ms_(sleep_after_idle_ms) {}
 
-void RadioSleepPolicy::on_activity(uint32_t now_ms) {
+void IdleSleepPolicy::on_activity(uint32_t now_ms) {
     last_activity_ms_ = now_ms;
 }
 
-bool RadioSleepPolicy::should_sleep(bool quiescent, uint32_t now_ms) const {
+bool IdleSleepPolicy::should_sleep(bool quiescent, uint32_t now_ms) const {
     return quiescent &&
            static_cast<uint32_t>(now_ms - last_activity_ms_) >= sleep_after_idle_ms_;
 }

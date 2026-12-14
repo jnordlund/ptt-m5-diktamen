@@ -37,12 +37,12 @@ struct LightSleepInputs {
 // (computer or charger) therefore keeps the chip awake; on USB power the savings do not matter.
 bool allow_light_sleep(const LightSleepInputs& in);
 
-// Turns the Wi-Fi radio fully off after a long stretch without user activity, and back on
-// at the next button press. Dictation still works from sleep: audio buffers in PSRAM
-// while Wi-Fi and the Bridge link come back.
-class RadioSleepPolicy {
+// Puts the handset into deep sleep after a long stretch without button presses, as long
+// as it is otherwise idle (see allow_light_sleep()). A BtnA/BtnB press wakes it with a
+// fresh boot; holding BtnA through the boot starts a Dictation Session right away.
+class IdleSleepPolicy {
 public:
-    explicit RadioSleepPolicy(uint32_t sleep_after_idle_ms);
+    explicit IdleSleepPolicy(uint32_t sleep_after_idle_ms);
 
     void on_activity(uint32_t now_ms);
     // quiescent: no Dictation Session, result, or queued control message in flight.

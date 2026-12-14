@@ -50,13 +50,14 @@ inline constexpr uint32_t kMainLoopIdleTickMs = 50;        // main loop while sc
 inline constexpr uint32_t kRediscoveryBackoffMaxMs = 30000; // Bridge mDNS retry cap (starts at kWsReconnectIntervalMs)
 inline constexpr uint32_t kWifiRetryInitialMs = 1000;
 inline constexpr uint32_t kWifiRetryBackoffMaxMs = 60000;
-// Wi-Fi off after 20 min without button presses (override with -DPTT_RADIO_SLEEP_AFTER_IDLE_MS for testing).
-#ifdef PTT_RADIO_SLEEP_AFTER_IDLE_MS
-inline constexpr uint32_t kRadioSleepAfterIdleMs = PTT_RADIO_SLEEP_AFTER_IDLE_MS;
+// Deep sleep after 20 min without button presses, on battery only
+// (override with -DPTT_DEEP_SLEEP_AFTER_IDLE_MS for testing).
+#ifdef PTT_DEEP_SLEEP_AFTER_IDLE_MS
+inline constexpr uint32_t kDeepSleepAfterIdleMs = PTT_DEEP_SLEEP_AFTER_IDLE_MS;
 #else
-inline constexpr uint32_t kRadioSleepAfterIdleMs = 20U * 60U * 1000U;
+inline constexpr uint32_t kDeepSleepAfterIdleMs = 20U * 60U * 1000U;
 #endif
-inline constexpr uint32_t kRadioSleepPollMs = 100;          // net task tick while Wi-Fi is off
+inline constexpr uint32_t kDeepSleepShutdownTimeoutMs = 3000; // wait for the net task to park Wi-Fi
 inline constexpr uint32_t kFastReconnectTimeoutMs = 3000;   // direct rejoin of last AP before falling back to a scan
 inline constexpr uint32_t kPowerDiagIntervalMs = 10000;    // only with -DPTT_POWER_DIAG=1
 
