@@ -7,7 +7,11 @@ Wireless push-to-talk dictation. Hold the button on an M5Stack StickS3 and speak
 ## How it works
 
 - **Handset** (`firmware/`): an M5Stack StickS3. It records while you hold `BtnA`, streams the audio over Wi-Fi/WebSocket, and shows the transcript on its screen.
-- **Bridge** (`bridge/`): the macOS menu bar app `PTT Bridge.app`. It transcribes locally, for example with Pianissimo or KB-Whisper, and pastes the text without clobbering your clipboard.
+- **Bridge** (`bridge/`): the macOS menu bar app `PTT Bridge.app`. It transcribes locally and pastes the text without clobbering your clipboard.
+
+## Choosing a model
+
+Parakeet models are recommended, such as Pianissimo (`pianissimo-sv-Q8_0.gguf`), because they are faster than Whisper models. Whisper models such as KB-Whisper (`kb-whisper-*-q5_0.bin`) also work and can be selected from the menu bar.
 
 ## Getting started
 
