@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build, sign and install "PTT Bridge.app" in /Applications, and retire the
-# old LaunchAgent (spec.md §9 "Installation, signering & start vid inloggning").
+# old LaunchAgent (spec.md §9 "Installation, signing & start at login").
 #
 # Usage: scripts/install-app.sh [--build-only]
 #   --build-only   Build and sign target/release/PTT Bridge.app; do not install.
@@ -75,7 +75,7 @@ fi
 installed_exe="$INSTALL_DIR/$APP_NAME/Contents/MacOS/ptt-bridge"
 if pgrep -f "$installed_exe" >/dev/null; then
   step "Quitting the running $APP_NAME"
-  # SIGTERM takes the same graceful shutdown path as "Avsluta PTT Bridge".
+  # SIGTERM takes the same graceful shutdown path as "Quit PTT Bridge".
   pkill -TERM -f "$installed_exe" || true
   for _ in {1..50}; do
     pgrep -f "$installed_exe" >/dev/null || break
