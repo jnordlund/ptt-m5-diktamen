@@ -25,6 +25,10 @@ WifiPowerMode WifiPowerPolicy::evaluate(bool wifi_connected,
     return WifiPowerMode::Active;
 }
 
+bool allow_light_sleep(const LightSleepInputs& in) {
+    return !in.screen_awake && !in.audio_active && in.session_quiescent && !in.external_power;
+}
+
 RadioSleepPolicy::RadioSleepPolicy(uint32_t sleep_after_idle_ms)
     : sleep_after_idle_ms_(sleep_after_idle_ms) {}
 
