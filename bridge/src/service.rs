@@ -2,7 +2,7 @@
 
 use crate::mdns::MdnsAdvertiser;
 use crate::model::{ModelLoader, ModelManager};
-use crate::paster::{default_paster, is_accessibility_trusted};
+use crate::paster::{default_paster, is_accessibility_trusted, Paster};
 use crate::settings::{LiveConfig, SettingsStore};
 use crate::status::{BridgeEvent, EventSink};
 use crate::transcriber::{LocalTranscriber, Transcriber};
@@ -18,11 +18,28 @@ pub type ServiceError = Box<dyn std::error::Error + Send + Sync>;
 /// How often the Accessibility (TCC) grant is re-checked.
 pub const ACCESSIBILITY_POLL: Duration = Duration::from_secs(5);
 
-/// A started Bridge: WebSocket listener, worker, model hot-swap and mDNS.
+/// A started Bridge: model hot-swap, plus (unless paused) the WebSocket
+/// listener, worker and mDNS advertisement.
 pub struct RunningBridge {
+    store: Arc<SettingsStore>,
+    events: Option<mpsc::UnboundedSender<BridgeEvent>>,
+    paster: Arc<dyn Paster>,
+    models: ModelManager,
+    /// `None` while dictation is paused.
+    listener: Option<Listener>,
+}
+
+struct Listener {
     handle: BridgeHandle,
     mdns: MdnsAdvertiser,
-    models: ModelManager,
+}
+
+impl Listener {
+    /// Withdraw mDNS first so the Handset stops finding us, then close the listener.
+    async fn shutdown(self) {
+        self.mdns.shutdown();
+        self.handle.shutdown().await;
+    }
 }
 
 impl RunningBridge {
@@ -38,7 +55,10 @@ impl RunningBridge {
         let model_path = config.model_path.clone();
         let load = Arc::clone(&loader);
         let transcriber = tokio::task::spawn_blocking(move || load(&model_path)).await??;
-        sink.emit(BridgeEvent::model_loaded(transcriber.as_ref()));
+        sink.emit(BridgeEvent::model_loaded(
+            &config.model_path,
+            transcriber.as_ref(),
+        ));
         let models = ModelManager::start(
             transcriber,
             config.model_path.clone(),
@@ -47,20 +67,33 @@ impl RunningBridge {
             sink,
         );
 
-        let paster = default_paster(Duration::from_millis(config.restore_delay_ms));
-        let mut bridge = Bridge::bind(store.live(), models.slot(), paster).await?;
-        if let Some(tx) = events {
-            bridge = bridge.with_events(tx);
+        let mut bridge = Self {
+            store: Arc::clone(store),
+            events,
+            paster: default_paster(Duration::from_millis(config.restore_delay_ms)),
+            models,
+            listener: None,
+        };
+        bridge.listener = Some(bridge.listen().await?);
+        Ok(bridge)
+    }
+
+    async fn listen(&self) -> Result<Listener, ServiceError> {
+        let mut bridge = Bridge::bind(
+            self.store.live(),
+            self.models.slot(),
+            Arc::clone(&self.paster),
+        )
+        .await?;
+        if let Some(tx) = &self.events {
+            bridge = bridge.with_events(tx.clone());
         }
         let local_addr = bridge.local_addr();
         info!("Bridge WebSocket listening on ws://{local_addr}/ws");
-
         let mdns = MdnsAdvertiser::start(local_addr.port())?;
-        let handle = bridge.spawn();
-        Ok(Self {
-            handle,
+        Ok(Listener {
+            handle: bridge.spawn(),
             mdns,
-            models,
         })
     }
 
@@ -69,11 +102,36 @@ impl RunningBridge {
         &self.models
     }
 
-    /// Withdraw mDNS first so the Handset stops finding us, then close the listener.
+    pub fn is_paused(&self) -> bool {
+        self.listener.is_none()
+    }
+
+    /// Pause: close the listener and withdraw mDNS, so the Handset shows
+    /// offline. Resume: bind and advertise again. The model stays loaded.
+    pub async fn set_paused(&mut self, paused: bool) -> Result<(), ServiceError> {
+        if paused == self.is_paused() {
+            return Ok(());
+        }
+        if paused {
+            if let Some(listener) = self.listener.take() {
+                info!("Pausing dictation");
+                listener.shutdown().await;
+            }
+        } else {
+            info!("Resuming dictation");
+            self.listener = Some(self.listen().await?);
+        }
+        if let Some(tx) = &self.events {
+            let _ = tx.send(BridgeEvent::Paused(paused));
+        }
+        Ok(())
+    }
+
     pub async fn shutdown(self) {
-        self.mdns.shutdown();
         drop(self.models);
-        self.handle.shutdown().await;
+        if let Some(listener) = self.listener {
+            listener.shutdown().await;
+        }
     }
 }
 

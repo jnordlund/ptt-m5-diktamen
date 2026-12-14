@@ -2,22 +2,27 @@
 //! a background thread and reports [`BridgeEvent`]s that are rendered into
 //! the Status Menu (`spec.md` §9, ADR-0001).
 
+use crate::model::list_models;
 use crate::service::{
     forward_settings_status, shutdown_signal, warn_if_accessibility_missing, watch_accessibility,
     RunningBridge,
 };
 use crate::settings::SettingsStore;
-use crate::status::{BridgeEvent, EventSink, MenuAction, MenuEntry, StatusIcon, StatusModel};
+use crate::status::{
+    BridgeEvent, EventSink, MenuAction, MenuEntry, MenuSettings, StatusIcon, StatusModel,
+};
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, sel, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSImage, NSMenu, NSMenuItem, NSStatusBar,
-    NSStatusItem, NSVariableStatusItemLength,
+    NSApplication, NSApplicationActivationPolicy, NSControlStateValueOn, NSImage, NSMenu,
+    NSMenuDelegate, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPasteboard,
+    NSPasteboardTypeString, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
-use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSObjectProtocol, NSString, NSURL};
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -28,6 +33,13 @@ const BRIDGE_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1200);
 
 const ACCESSIBILITY_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
+/// What the Status Menu asks of the Bridge runtime.
+#[derive(Debug)]
+enum Command {
+    SwapModel(PathBuf),
+    SetPaused(bool),
+}
 
 /// How the app should end once the Bridge runtime has shut down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,13 +58,21 @@ define_class!(
     impl MenuTarget {
         #[unsafe(method(menuAction:))]
         fn menu_action(&self, sender: &NSMenuItem) {
-            if let Some(action) = MenuAction::from_tag(sender.tag()) {
+            if let Some(action) = action_for_tag(sender.tag()) {
                 on_action(action);
             }
         }
     }
 
     unsafe impl NSObjectProtocol for MenuTarget {}
+
+    unsafe impl NSMenuDelegate for MenuTarget {
+        /// Re-read `config.toml` and the model folder every time the menu opens.
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, _menu: &NSMenu) {
+            render();
+        }
+    }
 );
 
 impl MenuTarget {
@@ -70,6 +90,11 @@ struct Ui {
     target: Retained<MenuTarget>,
     model: StatusModel,
     rendered: Option<(StatusIcon, Vec<MenuEntry>)>,
+    /// The action of each enabled item; an item's tag is its index + 1.
+    actions: Vec<MenuAction>,
+    /// `None` when `config.toml` could not be loaded at launch.
+    store: Option<Arc<SettingsStore>>,
+    commands: mpsc::UnboundedSender<Command>,
     exit_tx: watch::Sender<Option<Exit>>,
     log_path: PathBuf,
     /// The runtime thread has finished (or never started); exit directly.
@@ -94,6 +119,9 @@ pub fn run(store: Result<Arc<SettingsStore>, String>, log_path: PathBuf) {
     status_item.setMenu(Some(&menu));
 
     let (exit_tx, exit_rx) = watch::channel(None);
+    let (commands, command_rx) = mpsc::unbounded_channel();
+    let target = MenuTarget::new(mtm);
+    menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
     let mut model = StatusModel::default();
     let runtime_done = match &store {
         Ok(_) => false,
@@ -109,9 +137,12 @@ pub fn run(store: Result<Arc<SettingsStore>, String>, log_path: PathBuf) {
         *ui.borrow_mut() = Some(Ui {
             status_item,
             menu,
-            target: MenuTarget::new(mtm),
+            target,
             model,
             rendered: None,
+            actions: Vec::new(),
+            store: store.as_ref().ok().cloned(),
+            commands,
             exit_tx,
             log_path,
             runtime_done,
@@ -122,7 +153,7 @@ pub fn run(store: Result<Arc<SettingsStore>, String>, log_path: PathBuf) {
     if let Ok(store) = store {
         std::thread::Builder::new()
             .name("bridge-runtime".into())
-            .spawn(move || runtime_main(store, exit_rx))
+            .spawn(move || runtime_main(store, exit_rx, command_rx))
             .expect("spawn Bridge runtime thread");
     }
 
@@ -130,7 +161,11 @@ pub fn run(store: Result<Arc<SettingsStore>, String>, log_path: PathBuf) {
 }
 
 /// The Bridge runtime: runs until the menu asks to quit/restart or a signal arrives.
-fn runtime_main(store: Arc<SettingsStore>, mut exit_rx: watch::Receiver<Option<Exit>>) {
+fn runtime_main(
+    store: Arc<SettingsStore>,
+    mut exit_rx: watch::Receiver<Option<Exit>>,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+) {
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
         Err(err) => {
@@ -172,23 +207,40 @@ fn runtime_main(store: Arc<SettingsStore>, mut exit_rx: watch::Receiver<Option<E
             started = RunningBridge::start(&store, Some(events_tx)) => started,
             exit = &mut exit_requested => return exit,
         };
-        if let Err(err) = &bridge {
-            error!("Bridge failed to start: {err}");
-            sink.emit(BridgeEvent::StartupFailed {
-                message: err.to_string(),
-            });
-        }
-
-        let exit = (&mut exit_requested).await;
-        if let Ok(bridge) = bridge {
-            info!("Shutting down Bridge...");
-            // A Dictation Session still transcribing must not hold up Quit.
-            if tokio::time::timeout(BRIDGE_SHUTDOWN_TIMEOUT, bridge.shutdown())
-                .await
-                .is_err()
-            {
-                warn!("Bridge did not stop within {BRIDGE_SHUTDOWN_TIMEOUT:?}; exiting anyway");
+        let mut bridge = match bridge {
+            Ok(bridge) => bridge,
+            Err(err) => {
+                error!("Bridge failed to start: {err}");
+                sink.emit(BridgeEvent::StartupFailed {
+                    message: err.to_string(),
+                });
+                return (&mut exit_requested).await;
             }
+        };
+
+        let exit = loop {
+            tokio::select! {
+                exit = &mut exit_requested => break exit,
+                Some(command) = commands.recv() => match command {
+                    Command::SwapModel(path) => bridge.models().swap_model(path),
+                    Command::SetPaused(paused) => {
+                        if let Err(err) = bridge.set_paused(paused).await {
+                            error!("Could not resume dictation: {err}");
+                            sink.emit(BridgeEvent::StartupFailed {
+                                message: format!("kunde inte återuppta diktering: {err}"),
+                            });
+                        }
+                    }
+                },
+            }
+        };
+        info!("Shutting down Bridge...");
+        // A Dictation Session still transcribing must not hold up Quit.
+        if tokio::time::timeout(BRIDGE_SHUTDOWN_TIMEOUT, bridge.shutdown())
+            .await
+            .is_err()
+        {
+            warn!("Bridge did not stop within {BRIDGE_SHUTDOWN_TIMEOUT:?}; exiting anyway");
         }
         // Let the forwarder drain the last events before the runtime stops.
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -261,7 +313,100 @@ fn on_action(action: MenuAction) {
         }
         MenuAction::Restart => request_exit(Exit::Restart),
         MenuAction::Quit => request_exit(Exit::Quit),
+        MenuAction::Set(setting) => {
+            if let Some(store) = ui_store() {
+                if let Err(err) = store.update(setting) {
+                    warn!("Could not save setting: {err}");
+                }
+            }
+            render();
+        }
+        MenuAction::SwapModel(path) => send_command(Command::SwapModel(path)),
+        MenuAction::ChooseModelFile => {
+            if let Some(path) = choose_model_file() {
+                send_command(Command::SwapModel(path));
+            }
+        }
+        MenuAction::SetPaused(paused) => send_command(Command::SetPaused(paused)),
+        MenuAction::OpenConfig => {
+            if let Some(store) = ui_store() {
+                // `-t`: the default text editor, since .toml often has no handler.
+                open(&["-t", &store.path().to_string_lossy()]);
+            }
+        }
+        MenuAction::CopyAuthToken => {
+            if let Some(store) = ui_store() {
+                copy_to_pasteboard(&store.current().auth_token);
+            }
+        }
     }
+}
+
+fn ui_store() -> Option<Arc<SettingsStore>> {
+    UI.with(|ui| ui.borrow().as_ref().and_then(|ui| ui.store.clone()))
+}
+
+fn send_command(command: Command) {
+    UI.with(|ui| {
+        if let Some(ui) = ui.borrow().as_ref() {
+            if ui.commands.send(command).is_err() {
+                warn!("Bridge runtime is not running; menu command ignored");
+            }
+        }
+    });
+}
+
+fn action_for_tag(tag: isize) -> Option<MenuAction> {
+    let index = usize::try_from(tag.checked_sub(1)?).ok()?;
+    UI.with(|ui| ui.borrow().as_ref()?.actions.get(index).cloned())
+}
+
+/// Write `text` to the general pasteboard as a plain string. Deliberately not
+/// the Paster: no Cmd+V and no restore of the previous clipboard.
+fn copy_to_pasteboard(text: &str) {
+    let pasteboard = NSPasteboard::generalPasteboard();
+    pasteboard.clearContents();
+    // SAFETY: NSPasteboardTypeString is a valid, immutable pasteboard type constant.
+    let ok =
+        pasteboard.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+    if !ok {
+        warn!("Could not copy to the pasteboard");
+    }
+}
+
+/// Ask for a `.gguf` / `.bin` model file, starting in the active model's folder.
+fn choose_model_file() -> Option<PathBuf> {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    let start_dir = UI.with(|ui| {
+        let ui = ui.borrow();
+        let ui = ui.as_ref()?;
+        let active = ui
+            .model
+            .model_path
+            .clone()
+            .or_else(|| ui.store.as_ref().map(|s| s.current().model_path.clone()))?;
+        active.parent().map(Path::to_path_buf)
+    });
+
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseDirectories(false);
+    panel.setAllowsMultipleSelection(false);
+    let types =
+        NSArray::from_retained_slice(&[NSString::from_str("gguf"), NSString::from_str("bin")]);
+    #[allow(deprecated)] // allowedContentTypes needs UTTypes for unregistered extensions.
+    panel.setAllowedFileTypes(Some(&types));
+    if let Some(dir) = start_dir {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&dir.to_string_lossy()));
+        panel.setDirectoryURL(Some(&url));
+    }
+    // An accessory app must come to the front for the panel to get focus.
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    if panel.runModal() != NSModalResponseOK {
+        return None;
+    }
+    let url = panel.URLs().firstObject()?;
+    url.path().map(|p| PathBuf::from(p.to_string()))
 }
 
 fn request_exit(exit: Exit) {
@@ -277,13 +422,29 @@ fn request_exit(exit: Exit) {
     }
 }
 
-/// Rebuild the status item icon and menu from the model (only when changed).
+/// Rebuild the status item icon and menu from the model and the settings
+/// store (only when something changed).
 fn render() {
     UI.with(|ui| {
         let mut guard = ui.borrow_mut();
         let Some(ui) = guard.as_mut() else { return };
         let icon = ui.model.icon();
-        let entries = ui.model.menu();
+        let config = ui.store.as_ref().map(|store| store.current());
+        let models = config
+            .as_ref()
+            .map(|cfg| {
+                let active = ui.model.model_path.as_deref().unwrap_or(&cfg.model_path);
+                let dir = active.parent().unwrap_or(Path::new("."));
+                list_models(dir, active).unwrap_or_else(|err| {
+                    warn!("Could not list models in {}: {err}", dir.display());
+                    Vec::new()
+                })
+            })
+            .unwrap_or_default();
+        let entries = ui.model.menu(config.as_deref().map(|config| MenuSettings {
+            config,
+            models: &models,
+        }));
         if ui.rendered.as_ref() == Some(&(icon, entries.clone())) {
             return;
         }
@@ -302,28 +463,57 @@ fn render() {
             button.setToolTip(Some(&NSString::from_str(tooltip)));
         }
 
-        ui.menu.removeAllItems();
-        for entry in &entries {
-            let item = match entry {
-                MenuEntry::Separator => NSMenuItem::separatorItem(mtm),
-                MenuEntry::Info(title) => {
-                    let item = menu_item(mtm, title, None);
-                    item.setEnabled(false);
-                    item
-                }
-                MenuEntry::Action { title, action } => {
-                    let item = menu_item(mtm, title, Some(sel!(menuAction:)));
-                    // SAFETY: MenuTarget implements `menuAction:`.
-                    unsafe { item.setTarget(Some(&ui.target)) };
-                    item.setTag(action.tag());
-                    item.setEnabled(true);
-                    item
-                }
-            };
-            ui.menu.addItem(&item);
-        }
+        ui.actions.clear();
+        fill_menu(mtm, &ui.menu, &entries, &ui.target, &mut ui.actions);
         ui.rendered = Some((icon, entries));
     });
+}
+
+fn fill_menu(
+    mtm: MainThreadMarker,
+    menu: &NSMenu,
+    entries: &[MenuEntry],
+    target: &MenuTarget,
+    actions: &mut Vec<MenuAction>,
+) {
+    menu.removeAllItems();
+    for entry in entries {
+        let item = match entry {
+            MenuEntry::Separator => NSMenuItem::separatorItem(mtm),
+            MenuEntry::Submenu { title, entries } => {
+                let item = menu_item(mtm, title, None);
+                let submenu = NSMenu::new(mtm);
+                submenu.setAutoenablesItems(false);
+                fill_menu(mtm, &submenu, entries, target, actions);
+                item.setSubmenu(Some(&submenu));
+                item.setEnabled(true);
+                item
+            }
+            MenuEntry::Item(entry) => {
+                let item = match &entry.action {
+                    None => {
+                        let item = menu_item(mtm, &entry.title, None);
+                        item.setEnabled(false);
+                        item
+                    }
+                    Some(action) => {
+                        let item = menu_item(mtm, &entry.title, Some(sel!(menuAction:)));
+                        // SAFETY: MenuTarget implements `menuAction:`.
+                        unsafe { item.setTarget(Some(target)) };
+                        actions.push(action.clone());
+                        item.setTag(actions.len() as isize);
+                        item.setEnabled(true);
+                        item
+                    }
+                };
+                if entry.checked {
+                    item.setState(NSControlStateValueOn);
+                }
+                item
+            }
+        };
+        menu.addItem(&item);
+    }
 }
 
 fn menu_item(
@@ -348,6 +538,7 @@ fn icon_symbol(icon: StatusIcon) -> (&'static str, &'static str) {
         StatusIcon::Ready => ("waveform", "PTT Bridge: redo"),
         StatusIcon::Session => ("waveform.badge.mic", "PTT Bridge: diktering pågår"),
         StatusIcon::LoadingModel => ("hourglass", "PTT Bridge: laddar modell"),
+        StatusIcon::Paused => ("pause.circle", "PTT Bridge: diktering pausad"),
         StatusIcon::NeedsAttention => ("exclamationmark.triangle", "PTT Bridge: åtgärd krävs"),
     }
 }

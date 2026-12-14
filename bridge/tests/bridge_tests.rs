@@ -849,3 +849,44 @@ async fn emits_status_events_for_handset_and_dictation_sessions() {
     );
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn closing_the_listener_disconnects_the_handset_and_the_port_can_be_rebound() {
+    let (fake, _) = FakeTranscriber::new("fake-pianissimo", "Hej.");
+    let fake = Arc::new(fake);
+    let bridge = Bridge::bind(
+        test_config(),
+        Arc::clone(&fake),
+        Arc::new(FakePaster::new().0),
+    )
+    .await
+    .expect("bind bridge");
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+    let (mut ws, _hello) = connect_handset(addr).await;
+
+    // Pause: the Handset sees its connection close, and new connections fail.
+    handle.shutdown().await;
+    let closed = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match ws.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await;
+    assert!(closed.is_ok(), "the Handset connection must close on pause");
+    assert!(connect_raw(addr, Some("top-secret")).await.is_err());
+
+    // Resume: the same fixed port binds again right away.
+    let mut cfg = test_config();
+    cfg.port = addr.port();
+    let bridge = Bridge::bind(cfg, fake, Arc::new(FakePaster::new().0))
+        .await
+        .expect("rebind the same port after pause");
+    let handle = bridge.spawn();
+    let (_ws, hello) = connect_handset(addr).await;
+    assert_eq!(hello["type"], "hello");
+    handle.shutdown().await;
+}

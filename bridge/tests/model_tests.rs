@@ -111,9 +111,10 @@ async fn next_event(rx: &mut mpsc::UnboundedReceiver<BridgeEvent>) -> BridgeEven
         .expect("event channel open")
 }
 
-fn loaded(name: &str, vocabulary_supported: bool) -> BridgeEvent {
+fn loaded(path: PathBuf, vocabulary_supported: bool) -> BridgeEvent {
     BridgeEvent::ModelLoaded {
-        name: name.into(),
+        name: stem(&path),
+        path,
         vocabulary_supported,
     }
 }
@@ -182,7 +183,7 @@ async fn swap_loads_in_background_then_switches_persists_and_announces() {
     gate.notify_one();
     assert_eq!(
         next_event(&mut f.events).await,
-        loaded("kb-whisper-vocab", true)
+        loaded(f.models.join("kb-whisper-vocab.bin"), true)
     );
     assert_eq!(slot.get().model_name(), "kb-whisper-vocab");
     assert_eq!(manager.active_path(), whisper);
@@ -239,7 +240,10 @@ async fn newer_request_supersedes_a_pending_load() {
 
     assert_eq!(next_event(&mut f.events).await, loading("third"));
     gate.notify_one();
-    assert_eq!(next_event(&mut f.events).await, loaded("third", false));
+    assert_eq!(
+        next_event(&mut f.events).await,
+        loaded(f.models.join("third.bin"), false)
+    );
     assert_eq!(manager.slot().get().model_name(), "third");
     assert_eq!(
         *loads.lock().unwrap(),
@@ -263,7 +267,10 @@ async fn swapping_back_to_the_active_model_cancels_a_pending_swap() {
     manager.swap_model(f.models.join("pianissimo.gguf"));
     gate.notify_one();
 
-    assert_eq!(next_event(&mut f.events).await, loaded("pianissimo", false));
+    assert_eq!(
+        next_event(&mut f.events).await,
+        loaded(f.models.join("pianissimo.gguf"), false)
+    );
     assert_eq!(manager.slot().get().model_name(), "pianissimo");
     assert_eq!(*loads.lock().unwrap(), vec!["other"]);
 }
@@ -279,7 +286,7 @@ async fn external_model_path_edit_triggers_the_same_hot_swap() {
     assert_eq!(next_event(&mut f.events).await, loading("kb-whisper-small"));
     assert_eq!(
         next_event(&mut f.events).await,
-        loaded("kb-whisper-small", false)
+        loaded(f.models.join("kb-whisper-small.bin"), false)
     );
     assert_eq!(manager.active_path(), whisper);
 
