@@ -94,7 +94,7 @@ struct Ui {
     menu: Retained<NSMenu>,
     target: Retained<MenuTarget>,
     model: StatusModel,
-    rendered: Option<(StatusIcon, Vec<MenuEntry>)>,
+    rendered: Option<(StatusIcon, bool, Vec<MenuEntry>)>,
     /// The action of each enabled item; an item's tag is its index + 1.
     actions: Vec<MenuAction>,
     /// `None` when `config.toml` could not be loaded at launch.
@@ -445,6 +445,7 @@ fn render() {
         let mut guard = ui.borrow_mut();
         let Some(ui) = guard.as_mut() else { return };
         let icon = ui.model.icon();
+        let dimmed = ui.model.dim_icon();
         let config = ui.store.as_ref().map(|store| store.current());
         let models = ui
             .active_model_path()
@@ -459,21 +460,28 @@ fn render() {
             config,
             models: &models,
         }));
-        if ui.rendered.as_ref() == Some(&(icon, entries.clone())) {
+        if ui.rendered.as_ref() == Some(&(icon, dimmed, entries.clone())) {
             return;
         }
         let mtm = MainThreadMarker::new().expect("main thread");
 
         if let Some(button) = ui.status_item.button(mtm) {
             let (png, tooltip) = icon_image(icon);
+            let tooltip = if dimmed {
+                "PTT Bridge: ready, Handset not connected (asleep or out of range)"
+            } else {
+                tooltip
+            };
             let image = template_image(png, tooltip);
             button.setImage(image.as_deref());
             button.setToolTip(Some(&NSString::from_str(tooltip)));
+            // The standard menu bar "inactive" look (like a disconnected VPN).
+            button.setAppearsDisabled(dimmed);
         }
 
         ui.actions.clear();
         fill_menu(mtm, &ui.menu, &entries, &ui.target, &mut ui.actions);
-        ui.rendered = Some((icon, entries));
+        ui.rendered = Some((icon, dimmed, entries));
     });
 }
 

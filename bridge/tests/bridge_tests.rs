@@ -938,3 +938,48 @@ async fn a_language_the_model_does_not_support_is_not_passed_to_it() {
     );
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn drops_a_handset_that_goes_silent_but_keeps_one_that_pings() {
+    let (fake, _) = FakeTranscriber::new("fake-pianissimo", "Hej.");
+    let (paster, _) = FakePaster::new();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let bridge = Bridge::bind(test_config(), Arc::new(fake), Arc::new(paster))
+        .await
+        .expect("bind bridge")
+        .with_events(events_tx)
+        .with_handset_silence_timeout(Duration::from_millis(300));
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+
+    let (mut ws, _hello) = connect_handset(addr).await;
+
+    // Heartbeat pings every 100 ms keep the Handset connected past the 300 ms timeout.
+    for _ in 0..8 {
+        ws.send(Message::Ping(Vec::new().into())).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut disconnected_early = false;
+    while let Ok(event) = events_rx.try_recv() {
+        if matches!(event, ptt_bridge::status::BridgeEvent::HandsetDisconnected { .. }) {
+            disconnected_early = true;
+        }
+    }
+    assert!(!disconnected_early, "pinging Handset must stay connected");
+
+    // Silence (battery dead / out of range): the Bridge drops it after the timeout.
+    let dropped = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match events_rx.recv().await {
+                Some(ptt_bridge::status::BridgeEvent::HandsetDisconnected { .. }) => break true,
+                Some(_) => continue,
+                None => break false,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(dropped, "silent Handset should be disconnected");
+
+    handle.shutdown().await;
+}

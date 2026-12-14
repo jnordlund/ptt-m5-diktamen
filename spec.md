@@ -251,7 +251,7 @@ The **Bridge** runs as a small menu bar app, `PTT Bridge.app`, installed in `/Ap
 - **Bundle:** `CFBundleIdentifier = se.jnordlund.ptt-bridge`, `LSUIElement = true` (no Dock icon), `LSMinimumSystemVersion = 13.0`.
 
 ### The **Status Menu**
-The menu bar icon is a walkie-talkie (the same motif as the app icon) that shows the state: *ready*, *Dictation Session running* (radio waves), *loading model* (hourglass), *paused* (pause) and *needs attention* (exclamation mark; missing Accessibility permission, or a model that failed to load).
+The menu bar icon is a walkie-talkie (the same motif as the app icon) that shows the state: *ready*, *Dictation Session running* (radio waves), *loading model* (hourglass), *paused* (pause) and *needs attention* (exclamation mark; missing Accessibility permission, or a model that failed to load). While no **Handset** is connected (asleep or out of range), the *ready* icon is shown dimmed, using the standard menu bar "inactive" look; the badged states are never dimmed. The **Bridge** drops a Handset that has sent nothing, not even its 45 s heartbeat ping, for 120 s, so a Handset whose battery died or that left Wi-Fi range does not keep the icon at full strength.
 
 ```text
 ● Handset connected · 192.168.1.42 · 🔋 78%
