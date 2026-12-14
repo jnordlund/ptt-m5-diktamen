@@ -136,7 +136,7 @@ fn starts_loading_with_disconnected_handset() {
     assert_eq!(m.icon(), StatusIcon::LoadingModel);
     assert_eq!(
         info_rows(&m.menu(None)),
-        vec!["○ Handset frånkopplad", "Modell: laddar…"]
+        vec!["○ Handset disconnected", "Model: loading…"]
     );
 }
 
@@ -158,8 +158,8 @@ fn shows_connected_handset_battery_model_and_latency() {
     assert_eq!(
         info_rows(&m.menu(None)),
         vec![
-            "● Handset ansluten · 192.168.1.42 · 🔋 78 %",
-            "Modell: pianissimo-sv-Q8_0 · senast 212 ms",
+            "● Handset connected · 192.168.1.42 · 🔋 78%",
+            "Model: pianissimo-sv-Q8_0 · last 212 ms",
         ]
     );
 }
@@ -206,7 +206,7 @@ fn replaced_handset_disconnect_does_not_hide_the_new_connection() {
     assert_eq!(m.handset, Some(new));
     m.apply(&BridgeEvent::HandsetDisconnected { peer: new });
     assert_eq!(m.handset, None);
-    assert_eq!(info_rows(&m.menu(None))[0], "○ Handset frånkopplad");
+    assert_eq!(info_rows(&m.menu(None))[0], "○ Handset disconnected");
 }
 
 #[test]
@@ -217,7 +217,7 @@ fn missing_accessibility_needs_attention_with_grant_action_on_top() {
     assert_eq!(
         m.menu(None)[0],
         MenuEntry::action(
-            "⚠ Ge behörighet för Hjälpmedel…",
+            "⚠ Grant Accessibility Access…",
             MenuAction::GrantAccessibility
         )
     );
@@ -246,12 +246,12 @@ fn startup_failure_and_config_errors_are_shown_as_short_single_lines() {
     let rows = info_rows(&m.menu(None));
     assert_eq!(
         rows[0],
-        "⚠ Bridge kunde inte starta: failed to load model /x.gguf: not found"
+        "⚠ Bridge could not start: failed to load model /x.gguf: not found"
     );
     assert!(rows[1].starts_with("⚠ config.toml: invalid TOML configuration: xxx"));
     assert!(rows[1].ends_with('…'));
     assert!(rows[1].chars().count() <= 100, "{}", rows[1]);
-    assert!(rows.contains(&"Modell: ej laddad".to_string()));
+    assert!(rows.contains(&"Model: not loaded".to_string()));
 }
 
 #[test]
@@ -260,9 +260,9 @@ fn restart_hint_and_fixed_actions_without_settings() {
     assert_eq!(
         actions(&m.menu(None)),
         vec![
-            ("Visa logg…".to_string(), MenuAction::ShowLog),
-            ("Starta om Bridge".to_string(), MenuAction::Restart),
-            ("Avsluta PTT Bridge".to_string(), MenuAction::Quit),
+            ("Show Log…".to_string(), MenuAction::ShowLog),
+            ("Restart Bridge".to_string(), MenuAction::Restart),
+            ("Quit PTT Bridge".to_string(), MenuAction::Quit),
         ]
     );
     m.apply(&BridgeEvent::Settings(SettingsStatus {
@@ -272,12 +272,12 @@ fn restart_hint_and_fixed_actions_without_settings() {
     let entries = m.menu(None);
     let hint = entries
         .iter()
-        .position(|e| *e == MenuEntry::info("Starta om för att tillämpa ändringar"))
+        .position(|e| *e == MenuEntry::info("Restart to apply changes"))
         .expect("restart hint");
     assert_eq!(
         entries[hint + 1],
-        MenuEntry::action("Starta om Bridge", MenuAction::Restart),
-        "the hint sits right above Starta om Bridge"
+        MenuEntry::action("Restart Bridge", MenuAction::Restart),
+        "the hint sits right above Restart Bridge"
     );
 }
 
@@ -288,7 +288,7 @@ fn model_hot_swap_shows_loading_then_the_new_model() {
     assert_eq!(m.icon(), StatusIcon::LoadingModel);
     assert_eq!(
         info_rows(&m.menu(None))[1],
-        "Modell: pianissimo-sv-Q8_0 · laddar kb-whisper-small-q5_0…"
+        "Model: pianissimo-sv-Q8_0 · loading kb-whisper-small-q5_0…"
     );
     m.apply(&BridgeEvent::SessionStarted { session_id: 1 });
     assert_eq!(
@@ -311,7 +311,7 @@ fn model_hot_swap_shows_loading_then_the_new_model() {
     assert_eq!(m.model_path, Some(PathBuf::from(WHISPER)));
     assert_eq!(
         info_rows(&m.menu(None))[1],
-        "Modell: kb-whisper-small-q5_0 · senast 300 ms"
+        "Model: kb-whisper-small-q5_0 · last 300 ms"
     );
 }
 
@@ -327,10 +327,10 @@ fn failed_model_swap_needs_attention_until_the_next_attempt() {
     assert_eq!(m.icon(), StatusIcon::NeedsAttention);
     let rows = info_rows(&m.menu(None));
     assert!(
-        rows[0].starts_with("⚠ Kunde inte byta modell: notes: failed to load model"),
+        rows[0].starts_with("⚠ Could not switch model: notes: failed to load model"),
         "{rows:?}"
     );
-    assert!(rows.contains(&"Modell: pianissimo-sv-Q8_0".to_string()));
+    assert!(rows.contains(&"Model: pianissimo-sv-Q8_0".to_string()));
 
     m.apply(&loading(WHISPER));
     assert_eq!(m.icon(), StatusIcon::LoadingModel);
@@ -352,31 +352,31 @@ fn settings_menu_layout_follows_the_spec() {
     assert_eq!(
         titles,
         vec![
-            "○ Handset frånkopplad",
-            "Modell: pianissimo-sv-Q8_0",
+            "○ Handset disconnected",
+            "Model: pianissimo-sv-Q8_0",
             "---",
-            "Förstärkning ▸",
-            "Känslighet ▸",
-            "Modell ▸",
-            "Språk ▸",
-            "Avslutande mellanslag",
-            "Ordlista: 0 termer…",
+            "Input Gain ▸",
+            "Sensitivity ▸",
+            "Model ▸",
+            "Language ▸",
+            "Trailing Space",
+            "Vocabulary: 0 terms…",
             "---",
-            "Pausa diktering",
+            "Pause Dictation",
             "---",
-            "Kopiera auth-token",
-            "Öppna config.toml…",
-            "Visa logg…",
-            "Starta om Bridge",
-            "Avsluta PTT Bridge",
+            "Copy Auth Token",
+            "Open config.toml…",
+            "Show Log…",
+            "Restart Bridge",
+            "Quit PTT Bridge",
         ]
     );
     assert_eq!(
-        item(&entries, "Kopiera auth-token").action,
+        item(&entries, "Copy Auth Token").action,
         Some(MenuAction::CopyAuthToken)
     );
     assert_eq!(
-        item(&entries, "Öppna config.toml…").action,
+        item(&entries, "Open config.toml…").action,
         Some(MenuAction::OpenConfig)
     );
 }
@@ -385,11 +385,11 @@ fn settings_menu_layout_follows_the_spec() {
 fn gain_submenu_checks_the_current_value_and_sets_input_gain() {
     let m = ready_model();
     let entries = menu_with(&m, &config("input_gain = \"+12db\""));
-    let gain = submenu(&entries, "Förstärkning");
+    let gain = submenu(&entries, "Input Gain");
     assert_eq!(
         summary(gain),
         vec![
-            s("Av", false, true),
+            s("Off", false, true),
             s("+6 dB", false, true),
             s("+12 dB", true, true),
             s("+18 dB", false, true),
@@ -406,28 +406,28 @@ fn gain_submenu_checks_the_current_value_and_sets_input_gain() {
 fn sensitivity_submenu_maps_presets_and_shows_a_custom_file_value() {
     let m = ready_model();
     let entries = menu_with(&m, &config("min_rms = 0.035"));
-    let sens = submenu(&entries, "Känslighet");
+    let sens = submenu(&entries, "Sensitivity");
     assert_eq!(
         summary(sens),
         vec![
-            s("Låg", false, true),
+            s("Low", false, true),
             s("Normal", false, true),
-            s("Hög", true, true),
+            s("High", true, true),
         ]
     );
     assert_eq!(
-        item(sens, "Låg").action,
+        item(sens, "Low").action,
         Some(MenuAction::Set(Setting::MinRms(0.06)))
     );
 
     let entries = menu_with(&m, &config("min_rms = 0.05"));
     assert_eq!(
-        summary(submenu(&entries, "Känslighet")),
+        summary(submenu(&entries, "Sensitivity")),
         vec![
-            s("Låg", false, true),
+            s("Low", false, true),
             s("Normal", false, true),
-            s("Hög", false, true),
-            s("Eget (0.05)", true, false),
+            s("High", false, true),
+            s("Custom (0.05)", true, false),
         ]
     );
 }
@@ -436,23 +436,23 @@ fn sensitivity_submenu_maps_presets_and_shows_a_custom_file_value() {
 fn language_submenu_offers_swedish_and_auto() {
     let m = ready_model();
     let entries = menu_with(&m, &config("language = \"auto\""));
-    let lang = submenu(&entries, "Språk");
+    let lang = submenu(&entries, "Language");
     assert_eq!(
         summary(lang),
-        vec![s("Svenska", false, true), s("Automatiskt", true, true)]
+        vec![s("Swedish", false, true), s("Auto-Detect", true, true)]
     );
     assert_eq!(
-        item(lang, "Svenska").action,
+        item(lang, "Swedish").action,
         Some(MenuAction::Set(Setting::Language("sv".into())))
     );
 
     let entries = menu_with(&m, &config("language = \"en\""));
     assert_eq!(
-        summary(submenu(&entries, "Språk")),
+        summary(submenu(&entries, "Language")),
         vec![
-            s("Svenska", false, true),
-            s("Automatiskt", false, true),
-            s("Eget (en)", true, false),
+            s("Swedish", false, true),
+            s("Auto-Detect", false, true),
+            s("Custom (en)", true, false),
         ]
     );
 }
@@ -461,20 +461,20 @@ fn language_submenu_offers_swedish_and_auto() {
 fn trailing_space_and_pause_are_checkboxes_that_toggle() {
     let mut m = ready_model();
     let entries = menu_with(&m, &config("trailing_space = true"));
-    let trailing = item(&entries, "Avslutande mellanslag");
+    let trailing = item(&entries, "Trailing Space");
     assert!(trailing.checked);
     assert_eq!(
         trailing.action,
         Some(MenuAction::Set(Setting::TrailingSpace(false)))
     );
-    let pause = item(&entries, "Pausa diktering");
+    let pause = item(&entries, "Pause Dictation");
     assert!(!pause.checked);
     assert_eq!(pause.action, Some(MenuAction::SetPaused(true)));
 
     m.apply(&BridgeEvent::Paused(true));
     assert_eq!(m.icon(), StatusIcon::Paused);
     let entries = menu_with(&m, &config(""));
-    let pause = item(&entries, "Pausa diktering");
+    let pause = item(&entries, "Pause Dictation");
     assert!(pause.checked);
     assert_eq!(pause.action, Some(MenuAction::SetPaused(false)));
 
@@ -488,11 +488,11 @@ fn vocabulary_row_counts_terms_or_says_the_model_lacks_support() {
     let cfg = config("vocabulary = [\"Klang\", \"StickS3\"]");
     let entries = menu_with(&m, &cfg);
     assert_eq!(
-        item(&entries, "Ordlista: 2 termer…").action,
+        item(&entries, "Vocabulary: 2 terms…").action,
         Some(MenuAction::OpenConfig)
     );
     let one = config("vocabulary = [\"Klang\"]");
-    item(&menu_with(&m, &one), "Ordlista: 1 term…");
+    item(&menu_with(&m, &one), "Vocabulary: 1 term…");
 
     m.apply(&BridgeEvent::ModelLoaded {
         name: "kb-whisper-small-q5_0".into(),
@@ -501,7 +501,11 @@ fn vocabulary_row_counts_terms_or_says_the_model_lacks_support() {
     });
     let entries = menu_with(&m, &cfg);
     assert_eq!(
-        item(&entries, "Ordlista: stöds inte av kb-whisper-small-q5_0").action,
+        item(
+            &entries,
+            "Vocabulary: not supported by kb-whisper-small-q5_0"
+        )
+        .action,
         None
     );
 }
@@ -510,13 +514,13 @@ fn vocabulary_row_counts_terms_or_says_the_model_lacks_support() {
 fn model_submenu_lists_models_checks_the_active_one_and_offers_a_file_picker() {
     let mut m = ready_model();
     let entries = menu_with(&m, &config(""));
-    let models = submenu(&entries, "Modell");
+    let models = submenu(&entries, "Model");
     assert_eq!(
         summary(models),
         vec![
             s("kb-whisper-small-q5_0", false, true),
             s("pianissimo-sv-Q8_0", true, true),
-            s("Välj fil…", false, true),
+            s("Choose File…", false, true),
         ]
     );
     assert_eq!(models[2], MenuEntry::Separator);
@@ -525,18 +529,18 @@ fn model_submenu_lists_models_checks_the_active_one_and_offers_a_file_picker() {
         Some(MenuAction::SwapModel(WHISPER.into()))
     );
     assert_eq!(
-        item(models, "Välj fil…").action,
+        item(models, "Choose File…").action,
         Some(MenuAction::ChooseModelFile)
     );
 
     m.apply(&loading(WHISPER));
     let entries = menu_with(&m, &config(""));
     assert_eq!(
-        summary(submenu(&entries, "Modell")),
+        summary(submenu(&entries, "Model")),
         vec![
-            s("Laddar kb-whisper-small-q5_0…", false, false),
+            s("Loading kb-whisper-small-q5_0…", false, false),
             s("pianissimo-sv-Q8_0", true, true),
-            s("Välj fil…", false, true),
+            s("Choose File…", false, true),
         ]
     );
 
@@ -546,7 +550,7 @@ fn model_submenu_lists_models_checks_the_active_one_and_offers_a_file_picker() {
         message: "out of memory".into(),
     });
     let entries = menu_with(&m, &config(""));
-    assert!(summary(submenu(&entries, "Modell")).contains(&s(
+    assert!(summary(submenu(&entries, "Model")).contains(&s(
         "⚠ kb-whisper-small-q5_0: out of memory",
         false,
         false
@@ -559,8 +563,8 @@ fn a_model_loading_from_outside_the_list_gets_its_own_row() {
     m.apply(&loading("/elsewhere/custom.gguf"));
     let entries = menu_with(&m, &config(""));
     assert_eq!(
-        summary(submenu(&entries, "Modell"))[0],
-        s("Laddar custom…", false, false)
+        summary(submenu(&entries, "Model"))[0],
+        s("Loading custom…", false, false)
     );
 }
 
@@ -586,11 +590,11 @@ fn loading_row_matches_the_model_file_not_just_its_name() {
         models: &models,
     }));
     assert_eq!(
-        summary(submenu(&entries, "Modell")),
+        summary(submenu(&entries, "Model")),
         vec![
-            s("Laddar twin…", false, false),
+            s("Loading twin…", false, false),
             s("twin", false, true),
-            s("Välj fil…", false, true),
+            s("Choose File…", false, true),
         ]
     );
 }
@@ -606,7 +610,7 @@ fn failed_resume_needs_attention_until_pause_changes_again() {
     let rows = info_rows(&m.menu(None));
     assert_eq!(
         rows[0],
-        "⚠ Kunde inte återuppta diktering: Address already in use (os error 48)"
+        "⚠ Could not resume dictation: Address already in use (os error 48)"
     );
     assert!(m.startup_error.is_none(), "not a startup failure");
 
@@ -627,19 +631,19 @@ fn launch_at_login_row_appears_only_for_the_installed_app() {
             })
             .collect()
     };
-    assert!(!titles(&menu_with(&m, &config(""))).contains(&"Starta vid inloggning".to_string()));
+    assert!(!titles(&menu_with(&m, &config(""))).contains(&"Open at Login".to_string()));
 
     m.login_item = Some(LoginItem::Disabled);
     let entries = menu_with(&m, &config(""));
     let all = titles(&entries);
-    let pause = all.iter().position(|t| t == "Pausa diktering").unwrap();
-    assert_eq!(all[pause + 1], "Starta vid inloggning", "{all:?}");
-    let login = item(&entries, "Starta vid inloggning");
+    let pause = all.iter().position(|t| t == "Pause Dictation").unwrap();
+    assert_eq!(all[pause + 1], "Open at Login", "{all:?}");
+    let login = item(&entries, "Open at Login");
     assert!(!login.checked);
     assert_eq!(login.action, Some(MenuAction::SetLaunchAtLogin(true)));
 
     m.login_item = Some(LoginItem::Enabled);
-    let login = item(&menu_with(&m, &config("")), "Starta vid inloggning").clone();
+    let login = item(&menu_with(&m, &config("")), "Open at Login").clone();
     assert!(login.checked);
     assert_eq!(login.action, Some(MenuAction::SetLaunchAtLogin(false)));
 }
@@ -649,10 +653,7 @@ fn launch_at_login_awaiting_approval_opens_login_items_settings() {
     let mut m = ready_model();
     m.login_item = Some(LoginItem::RequiresApproval);
     let entries = menu_with(&m, &config(""));
-    let login = item(
-        &entries,
-        "Starta vid inloggning: godkänn i Systeminställningar…",
-    );
+    let login = item(&entries, "Open at Login: Approve in System Settings…");
     assert!(!login.checked);
     assert_eq!(login.action, Some(MenuAction::OpenLoginItemsSettings));
 }
@@ -662,5 +663,5 @@ fn launch_at_login_works_without_a_settings_store() {
     let mut m = ready_model();
     m.login_item = Some(LoginItem::Enabled);
     let entries = m.menu(None);
-    assert!(item(&entries, "Starta vid inloggning").checked);
+    assert!(item(&entries, "Open at Login").checked);
 }

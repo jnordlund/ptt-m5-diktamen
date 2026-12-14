@@ -22,7 +22,7 @@
     <key>CFBundleVersion</key>
     <string>__VERSION__</string>
     <key>CFBundleDevelopmentRegion</key>
-    <string>sv</string>
+    <string>en</string>
     <key>LSUIElement</key>
     <true/>
     <key>LSMinimumSystemVersion</key>
