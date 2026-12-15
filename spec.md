@@ -74,7 +74,7 @@ sequenceDiagram
 ## 4. Network & Communication Protocol (v1)
 
 ### Discovery & Authentication
-- **mDNS / Bonjour:** The **Bridge** advertises `_m5ptt._tcp.local.` (default port `8765`, TXT `v=1`). The **Handset** does an mDNS lookup with a `3 s` timeout and falls back to the optional `FALLBACK_BRIDGE_HOST`/`PORT` in `secrets.h`. mDNS is re-run after a dropout.
+- **mDNS / Bonjour:** The **Bridge** advertises `_m5ptt._tcp.local.` (default port `8765`, TXT `v=1`). The **Handset** does an mDNS lookup with a `3 s` timeout and falls back to the optional `FALLBACK_BRIDGE_HOST`/`PORT` in `secrets.h` only when mDNS gets no answer. mDNS is re-run after a dropout. During each lookup the Handset keeps its radio fully awake (`WIFI_PS_NONE`, auto light sleep blocked), since the multicast answer is easily missed while the radio dozes. Keep the fallback empty unless the Mac has a fixed address (DHCP reservation): a stale fallback IP only delays reconnection.
 - **Wi-Fi provisioning:** 2–3 known Wi-Fi networks (e.g. home + mobile hotspot) are configured in the gitignored `firmware/include/secrets.h`.
 - **LAN authentication:** The **Handset** sends a shared secret token as the HTTP header `Authorization: Bearer <token>` on the WebSocket upgrade (`webSocket.setExtraHeaders(...)`). The **Bridge** (`tokio-tungstenite::accept_hdr_async`) compares it in constant time and rejects a wrong or missing token with HTTP `401 Unauthorized` before the upgrade. No local TLS.
 
