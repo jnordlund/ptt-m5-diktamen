@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <ESPmDNS.h>
 #include <WiFi.h>
+#include <esp_pm.h>
 #include <esp_system.h>
 #include <esp_wifi.h>
 
@@ -119,9 +120,11 @@ void BridgeLink::run_loop() {
         }
 
         if (needs_rediscovery_) {
-            update_wifi_power_mode(true);
             const uint32_t now_ms = millis();
-            if (static_cast<int32_t>(now_ms - next_discovery_ms_) >= 0) {
+            if (static_cast<int32_t>(now_ms - next_discovery_ms_) < 0) {
+                // Between attempts the radio may doze (see update_wifi_power_mode()).
+                update_wifi_power_mode(true);
+            } else {
                 std::string host;
                 uint16_t port = 0;
                 if (discover_bridge(host, port)) {
@@ -264,6 +267,26 @@ void BridgeLink::resume_after_deep_sleep() {
     }
 }
 
+void BridgeLink::keep_radio_awake(bool awake) {
+#if CONFIG_PM_ENABLE
+    if (awake && discovery_pm_lock_ == nullptr &&
+        esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "ptt_mdns", &discovery_pm_lock_) != ESP_OK) {
+        discovery_pm_lock_ = nullptr;
+    }
+    if (discovery_pm_lock_ != nullptr) {
+        if (awake) {
+            esp_pm_lock_acquire(discovery_pm_lock_);
+        } else {
+            esp_pm_lock_release(discovery_pm_lock_);
+        }
+    }
+#endif
+    if (awake) {
+        // Not "idle ready", so the policy returns Active (WIFI_PS_NONE) right away.
+        update_wifi_power_mode(false);
+    }
+}
+
 void BridgeLink::update_wifi_power_mode(bool wifi_connected) {
     bool idle_ready = false;
     if (wifi_connected) {
@@ -292,39 +315,45 @@ void BridgeLink::update_wifi_power_mode(bool wifi_connected) {
 }
 
 bool BridgeLink::ensure_wifi_connected() {
-    if (WiFi.status() == WL_CONNECTED) {
-        if (!mdns_started_) {
-            mdns_started_ = MDNS.begin("ptt-handset");
-            Serial.printf("[net] Wi-Fi connected (%s), IP=%s, mDNS=%s\n",
-                          WiFi.SSID().c_str(),
-                          WiFi.localIP().toString().c_str(),
-                          mdns_started_ ? "ok" : "failed");
+    if (WiFi.status() != WL_CONNECTED) {
+        mdns_started_ = false;
+        // Back off between blocking scans so an out-of-range handset does not rescan every 250 ms.
+        if (static_cast<int32_t>(millis() - next_wifi_attempt_ms_) < 0) {
+            offline_.store(true, std::memory_order_release);
+            return false;
         }
-        return true;
+        const uint8_t status = wifi_multi_.run(5000);
+        const bool connected = (status == WL_CONNECTED);
+        offline_.store(!connected, std::memory_order_release);
+        if (!connected) {
+            next_wifi_attempt_ms_ = millis() + wifi_backoff_.next_delay_ms();
+            return false;
+        }
+        wifi_backoff_.reset();
     }
 
-    mdns_started_ = false;
-    // Back off between blocking scans so an out-of-range handset does not rescan every 250 ms.
-    if (static_cast<int32_t>(millis() - next_wifi_attempt_ms_) < 0) {
-        offline_.store(true, std::memory_order_release);
-        return false;
+    // Start the mDNS responder on every path that reaches WL_CONNECTED (including a fresh
+    // WiFiMulti join), so the first Bridge discovery really queries mDNS instead of skipping
+    // straight to the fallback host.
+    if (!mdns_started_) {
+        mdns_started_ = MDNS.begin("ptt-handset");
+        Serial.printf("[net] Wi-Fi connected (%s), IP=%s, mDNS=%s\n",
+                      WiFi.SSID().c_str(),
+                      WiFi.localIP().toString().c_str(),
+                      mdns_started_ ? "ok" : "failed");
     }
-    const uint8_t status = wifi_multi_.run(5000);
-    const bool connected = (status == WL_CONNECTED);
-    offline_.store(!connected, std::memory_order_release);
-    if (connected) {
-        wifi_backoff_.reset();
-    } else {
-        next_wifi_attempt_ms_ = millis() + wifi_backoff_.next_delay_ms();
-    }
-    return connected;
+    return true;
 }
 
 bool BridgeLink::discover_bridge(std::string& host_out, uint16_t& port_out) {
     if (mdns_started_) {
         Serial.println("[net] Querying mDNS _m5ptt._tcp.local.");
+        // The Bridge answers by multicast, which a dozing radio (modem/light sleep) tends to
+        // miss. Keep it fully awake for the query; rediscovery only runs while the link is down.
+        keep_radio_awake(true);
         // Single ESPmDNS queryService() call waits up to its built-in 3 s timeout.
         const int found = MDNS.queryService(config::kMdnsServiceName, config::kMdnsServiceProto);
+        keep_radio_awake(false);
         if (found > 0) {
             const IPAddress ip = MDNS.address(0);
             const uint16_t port = MDNS.port(0);

@@ -2,6 +2,7 @@
 
 #include <WebSocketsClient.h>
 #include <WiFiMulti.h>
+#include <esp_pm.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -43,6 +44,8 @@ private:
     void handle_ws_event(WStype_t type, uint8_t* payload, size_t length);
     void flush_outbound();
     void update_wifi_power_mode(bool wifi_connected);
+    // Holds WIFI_PS_NONE and blocks auto light sleep while true (Bridge mDNS discovery).
+    void keep_radio_awake(bool awake);
     void apply_nudge(uint32_t now_ms);
     void resume_after_deep_sleep();
     void shut_down_for_deep_sleep();
@@ -68,6 +71,7 @@ private:
     ReconnectBackoff wifi_backoff_;
     uint32_t next_wifi_attempt_ms_ = 0;
     std::atomic<bool> nudge_{false};
+    esp_pm_lock_handle_t discovery_pm_lock_ = nullptr;
     std::atomic<bool> deep_sleep_requested_{false};
     std::atomic<bool> deep_sleep_ready_{false};
 
