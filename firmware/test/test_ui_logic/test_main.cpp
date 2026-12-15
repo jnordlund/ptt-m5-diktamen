@@ -125,33 +125,58 @@ void test_wrap_utf8_preview_wraps_swedish_words_and_ellipsizes_cleanly() {
     TEST_ASSERT_EQUAL_STRING("are", long_word[2].c_str());
 }
 
-void test_battery_filter_holds_steady_while_charging_with_noisy_readings() {
-    ptt::BatteryLevelFilter filter(0.2f);
-    TEST_ASSERT_EQUAL_UINT8(60, *filter.update(60, /*charging=*/true));
-
-    // USB-C charge current makes raw readings bounce +-8 %: display must never drop
-    const uint8_t noisy[] = {52, 68, 55, 66, 53, 67, 58, 62, 54, 65};
-    uint8_t last = 60;
-    for (uint8_t raw : noisy) {
-        const uint8_t shown = *filter.update(raw, /*charging=*/true);
-        TEST_ASSERT_TRUE(shown >= last);
-        TEST_ASSERT_TRUE(shown <= 62);
-        last = shown;
-    }
-
-    // Unreadable sample keeps last shown value
-    TEST_ASSERT_EQUAL_UINT8(last, *filter.update(std::nullopt, true));
+void test_battery_filter_follows_boot_sag_then_only_decreases_on_battery() {
+    ptt::BatteryLevelFilter filter(20000, 1.0f);
+    TEST_ASSERT_FALSE(filter.update(std::nullopt, /*usb_power=*/false, 0).has_value());
+    // A level is shown right away, even if the boot reading is still high
+    TEST_ASSERT_EQUAL_UINT8(93, *filter.update(93, false, 0));
+    // While the boot sag settles it follows the reading both ways
+    TEST_ASSERT_EQUAL_UINT8(88, *filter.update(88, false, 5000));
+    TEST_ASSERT_EQUAL_UINT8(89, *filter.update(89, false, 19999));
+    // Settled: on battery it no longer moves up
+    TEST_ASSERT_EQUAL_UINT8(89, *filter.update(91, false, 20000));
+    TEST_ASSERT_EQUAL_UINT8(87, *filter.update(87, false, 21000));
+    // Unreadable sample keeps the last shown value
+    TEST_ASSERT_EQUAL_UINT8(87, *filter.update(std::nullopt, false, 22000));
 }
 
-void test_battery_filter_only_decreases_while_discharging() {
-    ptt::BatteryLevelFilter filter(0.2f);
-    TEST_ASSERT_FALSE(filter.update(std::nullopt, false).has_value());
-    TEST_ASSERT_EQUAL_UINT8(80, *filter.update(80, false));
-    TEST_ASSERT_EQUAL_UINT8(80, *filter.update(90, false));
-    for (int i = 0; i < 30; ++i) {
-        filter.update(50, false);
+void test_battery_filter_only_decreases_on_battery() {
+    ptt::BatteryLevelFilter filter(0);
+    TEST_ASSERT_FALSE(filter.update(std::nullopt, false, 0).has_value());
+    TEST_ASSERT_EQUAL_UINT8(80, *filter.update(80, false, 0));
+    TEST_ASSERT_EQUAL_UINT8(80, *filter.update(90, false, 1000));
+    for (uint32_t i = 0; i < 30; ++i) {
+        filter.update(50, false, 2000 + i * 1000);
     }
     TEST_ASSERT_EQUAL_UINT8(50, *filter.displayed());
+}
+
+void test_battery_filter_holds_steady_on_usb_with_noisy_readings() {
+    ptt::BatteryLevelFilter filter(0);
+    TEST_ASSERT_EQUAL_UINT8(85, *filter.update(85, /*usb_power=*/true, 0));
+    // CHG_STAT flicker / charge current make raw readings bounce +-2 %: no flicker shown
+    const uint8_t noisy[] = {83, 87, 84, 86, 83, 87, 85, 84, 86, 85};
+    uint32_t t = 1000;
+    for (uint8_t raw : noisy) {
+        TEST_ASSERT_EQUAL_UINT8(85, *filter.update(raw, true, t));
+        t += 1000;
+    }
+}
+
+void test_battery_filter_follows_level_both_ways_on_usb() {
+    ptt::BatteryLevelFilter filter(0);
+    TEST_ASSERT_EQUAL_UINT8(66, *filter.update(66, true, 0));
+    // Charging while running: the level climbs instead of sticking at the boot value
+    uint32_t t = 1000;
+    for (int i = 0; i < 30; ++i, t += 1000) {
+        filter.update(75, true, t);
+    }
+    TEST_ASSERT_UINT8_WITHIN(1, 75, *filter.displayed());
+    // Charger idle while the Handset runs off the cell: the level drops on USB too
+    for (int i = 0; i < 30; ++i, t += 1000) {
+        filter.update(70, true, t);
+    }
+    TEST_ASSERT_UINT8_WITHIN(1, 70, *filter.displayed());
 }
 
 } // namespace
@@ -161,7 +186,9 @@ int main() {
     RUN_TEST(test_backlight_sleeps_after_15s_idle_and_wakes_for_5s_on_btn_b);
     RUN_TEST(test_vu_level_maps_silence_speech_and_clipping_and_smooths_decay);
     RUN_TEST(test_wrap_utf8_preview_wraps_swedish_words_and_ellipsizes_cleanly);
-    RUN_TEST(test_battery_filter_holds_steady_while_charging_with_noisy_readings);
-    RUN_TEST(test_battery_filter_only_decreases_while_discharging);
+    RUN_TEST(test_battery_filter_follows_boot_sag_then_only_decreases_on_battery);
+    RUN_TEST(test_battery_filter_only_decreases_on_battery);
+    RUN_TEST(test_battery_filter_holds_steady_on_usb_with_noisy_readings);
+    RUN_TEST(test_battery_filter_follows_level_both_ways_on_usb);
     return UNITY_END();
 }

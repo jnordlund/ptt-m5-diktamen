@@ -44,21 +44,30 @@ private:
     uint32_t sleep_at_ms_ = 0;
 };
 
-// Stabilises the voltage-derived battery percentage for display. On USB-C the charge
-// current makes raw readings jump several percent between samples, so samples are
-// exponentially smoothed and the shown value only moves in the direction implied by
-// the charging state (up while charging, down while discharging).
+// Stabilises the voltage-derived battery percentage for display. Measured on the StickS3:
+// - Right after boot the cell still carries surface charge (higher still after charging
+//   while powered off) and sags several percent within seconds once Wi-Fi and the screen
+//   load it, so during that settling window the shown value follows the reading both ways.
+// - After that, on battery the shown value only moves down, so load spikes never make it bounce.
+// - On USB-C the charger's CHG_STAT flickers and the running Handset can drain the cell
+//   before the charger restarts, so the level may go either way: it is smoothed and only
+//   moves once the smoothed reading leaves a dead band around the shown value.
 class BatteryLevelFilter {
 public:
-    explicit BatteryLevelFilter(float smoothing = 0.2f);
+    explicit BatteryLevelFilter(uint32_t settle_ms = 20000, float smoothing = 0.2f,
+                                float usb_dead_band = 1.5f);
 
-    // Feeds one raw sample (nullopt = unreadable) and returns the percentage to show.
-    std::optional<uint8_t> update(std::optional<uint8_t> raw_pct, bool charging);
+    // Feeds one raw sample (nullopt = unreadable) and returns the percentage to show
+    // (nullopt until the first readable sample).
+    std::optional<uint8_t> update(std::optional<uint8_t> raw_pct, bool usb_power, uint32_t now_ms);
 
     std::optional<uint8_t> displayed() const { return displayed_; }
 
 private:
+    uint32_t settle_ms_;
     float smoothing_;
+    float usb_dead_band_;
+    std::optional<uint32_t> first_sample_ms_;
     float smoothed_ = 0.0f;
     std::optional<uint8_t> displayed_;
 };

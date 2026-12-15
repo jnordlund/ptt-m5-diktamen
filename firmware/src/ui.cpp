@@ -211,7 +211,7 @@ void HandsetUi::draw_mute_icon(int x, int y, uint16_t color) {
 
 void HandsetUi::draw_battery(int right_x, int y, const BatteryStatus& battery) {
     const auto pct = battery.pct;
-    const bool charging = battery.charging;
+    const bool charging = battery.usb_power;
     const bool low_battery = pct.has_value() && (*pct < config::kLowBatteryWarningPct);
     const uint16_t text_color = low_battery ? kColorRed : TFT_WHITE;
     const uint16_t fill_color = charging ? kColorYellow : (low_battery ? kColorRed : kColorGreen);
