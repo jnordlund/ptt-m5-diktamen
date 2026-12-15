@@ -99,6 +99,26 @@ uint32_t g_btn_b_released_at_ms = 0;
 RTC_DATA_ATTR uint64_t g_rtc_sleep_started_us = 0;
 RTC_DATA_ATTR uint32_t g_rtc_deep_sleep_count = 0;
 
+// M5PM1 PMIC (internal I2C 0x6E). At every boot M5GFX switches its GPIO2 high, which powers
+// the L3B rail (LCD panel + backlight, ES8311 codec/mic, speaker amp), and sets I2C_CFG to 0,
+// which keeps the PM1's own MCU from ever idling. Both would otherwise stay that way through
+// deep sleep; the next boot turns them back on.
+constexpr uint8_t kPm1Address = 0x6E;
+constexpr uint32_t kPm1I2cFreq = 100000;
+constexpr uint8_t kPm1RegI2cCfg = 0x09;   // [3:0] I2C idle sleep timeout in s (0 = never)
+constexpr uint8_t kPm1RegGpioOut = 0x11;  // output latch, one bit per PM1 GPIO
+constexpr uint8_t kPm1I2cSleepAfter1s = 0x01;
+constexpr uint8_t kPm1Gpio2L3bRail = 1U << 2;
+
+void power_down_board_for_deep_sleep() {
+    // I2C_CFG first: once L3B is off the unpowered codec may load the shared I2C bus.
+    const bool pm1_idle =
+        M5.In_I2C.writeRegister8(kPm1Address, kPm1RegI2cCfg, kPm1I2cSleepAfter1s, kPm1I2cFreq);
+    const bool l3b_off = M5.In_I2C.bitOff(kPm1Address, kPm1RegGpioOut, kPm1Gpio2L3bRail, kPm1I2cFreq);
+    Serial.printf("[power] PM1 idle sleep %s, L3B rail %s\n", pm1_idle ? "on" : "FAILED",
+                  l3b_off ? "off" : "FAILED");
+}
+
 void enter_deep_sleep() {
     Serial.printf("[power] No button activity for %u s; entering deep sleep (wake: BtnA/BtnB)\n",
                   static_cast<unsigned>(ptt::config::kDeepSleepAfterIdleMs / 1000U));
@@ -113,6 +133,7 @@ void enter_deep_sleep() {
     gpio_set_level(kBacklightGpio, 0);
     gpio_hold_en(kBacklightGpio);
     gpio_deep_sleep_hold_en();
+    power_down_board_for_deep_sleep();
 
     // Auto light sleep leaves a timer wakeup armed for the next FreeRTOS tick; without
     // clearing it, deep sleep ends after <1 s. Only the buttons may wake the handset.
