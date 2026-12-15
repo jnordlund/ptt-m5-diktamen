@@ -1,6 +1,7 @@
 #include "ui_logic.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace ptt {
 
@@ -168,14 +169,17 @@ void BacklightController::tick(uint32_t now_ms, bool is_idle) {
     }
 }
 
-BatteryLevelFilter::BatteryLevelFilter(float smoothing) : smoothing_(smoothing) {}
+BatteryLevelFilter::BatteryLevelFilter(uint32_t settle_ms, float smoothing, float usb_dead_band)
+    : settle_ms_(settle_ms), smoothing_(smoothing), usb_dead_band_(usb_dead_band) {}
 
-std::optional<uint8_t> BatteryLevelFilter::update(std::optional<uint8_t> raw_pct, bool charging) {
+std::optional<uint8_t> BatteryLevelFilter::update(std::optional<uint8_t> raw_pct, bool usb_power,
+                                                  uint32_t now_ms) {
     if (!raw_pct.has_value()) {
         return displayed_;
     }
     const float raw = static_cast<float>(std::min<uint8_t>(*raw_pct, 100));
-    if (!displayed_.has_value()) {
+    if (!first_sample_ms_.has_value()) {
+        first_sample_ms_ = now_ms;
         smoothed_ = raw;
         displayed_ = static_cast<uint8_t>(raw);
         return displayed_;
@@ -183,7 +187,14 @@ std::optional<uint8_t> BatteryLevelFilter::update(std::optional<uint8_t> raw_pct
 
     smoothed_ += smoothing_ * (raw - smoothed_);
     const auto candidate = static_cast<uint8_t>(std::clamp(smoothed_ + 0.5f, 0.0f, 100.0f));
-    displayed_ = charging ? std::max(*displayed_, candidate) : std::min(*displayed_, candidate);
+    if (static_cast<uint32_t>(now_ms - *first_sample_ms_) < settle_ms_) {
+        // Boot sag still settling: follow the reading both ways rather than lock in the peak.
+        displayed_ = candidate;
+    } else if (!usb_power) {
+        displayed_ = std::min(*displayed_, candidate);
+    } else if (std::fabs(smoothed_ - static_cast<float>(*displayed_)) >= usb_dead_band_) {
+        displayed_ = candidate;
+    }
     return displayed_;
 }
 

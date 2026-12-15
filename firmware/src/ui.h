@@ -20,10 +20,10 @@ enum class ConnectionState {
 
 struct BatteryStatus {
     std::optional<uint8_t> pct;
-    bool charging = false;
+    bool usb_power = false; // USB-C connected (shown as the charging bolt)
 
     bool operator==(const BatteryStatus& other) const {
-        return pct == other.pct && charging == other.charging;
+        return pct == other.pct && usb_power == other.usb_power;
     }
 };
 

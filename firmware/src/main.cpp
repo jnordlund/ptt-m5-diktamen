@@ -36,6 +36,7 @@ ptt::SessionConfig make_session_config() {
     return cfg;
 }
 
+ptt::PowerManager g_power;
 ptt::BatteryLevelFilter g_battery_filter;
 ptt::BatteryStatus g_battery_status{};
 uint32_t g_battery_sampled_at_ms = 0;
@@ -56,8 +57,9 @@ ptt::BatteryStatus read_battery_status() {
     if (level >= 0 && level <= 100) {
         raw_pct = static_cast<uint8_t>(level);
     }
-    g_battery_status.charging = (M5.Power.isCharging() == m5::Power_Class::is_charging_t::is_charging);
-    g_battery_status.pct = g_battery_filter.update(raw_pct, g_battery_status.charging);
+    // VBUS, not CHG_STAT: the charger flickers between charging and idle on USB-C.
+    g_battery_status.usb_power = g_power.external_power_present(now_ms);
+    g_battery_status.pct = g_battery_filter.update(raw_pct, g_battery_status.usb_power, now_ms);
     return g_battery_status;
 }
 
@@ -75,7 +77,6 @@ std::unique_ptr<ptt::SessionController> g_controller;
 std::unique_ptr<ptt::HandsetAudio> g_audio;
 std::unique_ptr<ptt::BridgeLink> g_bridge_link;
 ptt::HandsetUi g_ui;
-ptt::PowerManager g_power;
 ptt::BacklightController g_backlight(ptt::config::kIdleBacklightTimeoutMs,
                                      ptt::config::kWakeDisplayDurationMs);
 bool g_btn_b_woke_screen = false;
