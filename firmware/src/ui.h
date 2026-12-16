@@ -40,7 +40,7 @@ struct UiFrame {
 class HandsetUi {
 public:
     void begin();
-    void set_backlight(bool awake);
+    void set_backlight(BacklightLevel level);
     void render(const UiFrame& frame);
 
 private:
@@ -87,7 +87,7 @@ private:
 
     M5Canvas canvas_;
     bool canvas_ready_ = false;
-    bool backlight_awake_ = true;
+    BacklightLevel backlight_level_ = BacklightLevel::Full;
     VuMeter vu_meter_;
     uint32_t last_dynamic_frame_ms_ = 0;
     std::optional<RenderedState> last_rendered_;

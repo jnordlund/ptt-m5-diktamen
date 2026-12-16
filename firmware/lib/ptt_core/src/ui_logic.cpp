@@ -140,22 +140,21 @@ std::vector<std::string> wrap_utf8_preview(const std::string& text,
     return lines;
 }
 
-BacklightController::BacklightController(uint32_t idle_timeout_ms, uint32_t wake_duration_ms)
-    : idle_timeout_ms_(idle_timeout_ms), wake_duration_ms_(wake_duration_ms) {}
+BacklightController::BacklightController(uint32_t dim_after_ms, uint32_t off_after_ms)
+    : dim_after_ms_(dim_after_ms), off_after_ms_(off_after_ms) {}
 
 void BacklightController::reset_at_boot(uint32_t now_ms) {
     on_activity(now_ms);
 }
 
 void BacklightController::on_activity(uint32_t now_ms) {
-    awake_ = true;
-    sleep_at_ms_ = now_ms + idle_timeout_ms_;
+    level_ = BacklightLevel::Full;
+    last_activity_ms_ = now_ms;
 }
 
 bool BacklightController::on_user_wake(uint32_t now_ms) {
-    const bool was_awake = awake_;
-    awake_ = true;
-    sleep_at_ms_ = now_ms + (was_awake ? idle_timeout_ms_ : wake_duration_ms_);
+    const bool was_awake = is_awake();
+    on_activity(now_ms);
     return was_awake;
 }
 
@@ -164,8 +163,15 @@ void BacklightController::tick(uint32_t now_ms, bool is_idle) {
         on_activity(now_ms);
         return;
     }
-    if (awake_ && static_cast<int32_t>(now_ms - sleep_at_ms_) >= 0) {
-        awake_ = false;
+    // Once off, stay off until the next activity (also guards the millis() wrap).
+    if (level_ == BacklightLevel::Off) {
+        return;
+    }
+    const uint32_t idle_for_ms = now_ms - last_activity_ms_;
+    if (idle_for_ms >= off_after_ms_) {
+        level_ = BacklightLevel::Off;
+    } else if (idle_for_ms >= dim_after_ms_) {
+        level_ = BacklightLevel::Dim;
     }
 }
 

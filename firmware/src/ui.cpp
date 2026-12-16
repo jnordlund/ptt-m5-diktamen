@@ -79,29 +79,33 @@ void HandsetUi::begin() {
         canvas_ready_ = (canvas_.createSprite(kScreenWidth, kScreenHeight) != nullptr);
     }
 
-    backlight_awake_ = true;
+    backlight_level_ = BacklightLevel::Full;
     vu_meter_.reset();
     last_dynamic_frame_ms_ = 0;
     last_rendered_.reset();
 }
 
-void HandsetUi::set_backlight(bool awake) {
-    if (backlight_awake_ == awake) {
+void HandsetUi::set_backlight(BacklightLevel level) {
+    if (backlight_level_ == level) {
         return;
     }
-    backlight_awake_ = awake;
-    if (awake) {
-        M5.Display.wakeup();
-        M5.Display.setBrightness(config::kDisplayBrightnessAwake);
-        last_rendered_.reset(); // Force fresh push on wake
-    } else {
+    const bool was_off = (backlight_level_ == BacklightLevel::Off);
+    backlight_level_ = level;
+    if (level == BacklightLevel::Off) {
         M5.Display.setBrightness(0);
         M5.Display.sleep();
+        return;
     }
+    if (was_off) {
+        M5.Display.wakeup();
+        last_rendered_.reset(); // Force fresh push on wake
+    }
+    M5.Display.setBrightness(level == BacklightLevel::Full ? config::kDisplayBrightnessAwake
+                                                           : config::kDisplayBrightnessDim);
 }
 
 void HandsetUi::render(const UiFrame& frame) {
-    if (!backlight_awake_) {
+    if (backlight_level_ == BacklightLevel::Off) {
         return;
     }
 

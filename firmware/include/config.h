@@ -64,10 +64,11 @@ inline constexpr uint32_t kPowerDiagIntervalMs = 10000;    // only with -DPTT_PO
 // UI & backlight timing
 inline constexpr uint32_t kResultDisplayMs = 4000;
 inline constexpr uint32_t kNoticeDisplayMs = 2000;
-inline constexpr uint32_t kIdleBacklightTimeoutMs = 15000;
-inline constexpr uint32_t kWakeDisplayDurationMs = 5000;
+inline constexpr uint32_t kBacklightDimAfterMs = 5000;   // full brightness this long after activity
+inline constexpr uint32_t kBacklightOffAfterMs = 30000;  // then dimmed until this, then off
 inline constexpr uint32_t kUiFrameIntervalMs = 33; // ~30 FPS live VU-meter
-inline constexpr uint8_t kDisplayBrightnessAwake = 180;
+inline constexpr uint8_t kDisplayBrightnessAwake = 160;
+inline constexpr uint8_t kDisplayBrightnessDim = 25;
 inline constexpr uint8_t kLowBatteryWarningPct = 15;
 inline constexpr uint32_t kBatterySampleIntervalMs = 1000;
 
