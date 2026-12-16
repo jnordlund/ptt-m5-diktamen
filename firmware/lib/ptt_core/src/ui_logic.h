@@ -17,31 +17,35 @@ std::vector<std::string> wrap_utf8_preview(const std::string& text,
                                            size_t max_chars_per_line,
                                            size_t max_lines);
 
-// Controls Handset backlight sleep (15 s idle, even on USB-C) and short 5 s wake on BtnB.
+enum class BacklightLevel : uint8_t { Off, Dim, Full };
+
+// Controls the Handset backlight (also on USB-C): full brightness for dim_after_ms after the
+// last activity, then dimmed until off_after_ms, then off. Every wake (BtnA, BtnB, boot) and
+// every non-idle phase (ON AIR, Transcribing, Result, ...) restarts that schedule.
 class BacklightController {
 public:
-    explicit BacklightController(uint32_t idle_timeout_ms = 15000,
-                                 uint32_t wake_duration_ms = 5000);
+    explicit BacklightController(uint32_t dim_after_ms = 5000, uint32_t off_after_ms = 30000);
 
     void reset_at_boot(uint32_t now_ms);
 
     // Call whenever an active interaction occurs (BtnA, state transition, etc.).
     void on_activity(uint32_t now_ms);
 
-    // Call on BtnB wake interaction. Returns whether the screen was ALREADY awake
-    // (false means it was asleep and is now woken for wake_duration_ms).
+    // Call on a BtnB wake interaction. Returns whether the screen was ALREADY on (full or
+    // dimmed); false means it was off and this press only woke it.
     bool on_user_wake(uint32_t now_ms);
 
-    // Advances the sleep timer; stays awake whenever is_idle is false.
+    // Advances the dim/off timers; stays at full brightness whenever is_idle is false.
     void tick(uint32_t now_ms, bool is_idle);
 
-    bool is_awake() const { return awake_; }
+    BacklightLevel level() const { return level_; }
+    bool is_awake() const { return level_ != BacklightLevel::Off; }
 
 private:
-    uint32_t idle_timeout_ms_;
-    uint32_t wake_duration_ms_;
-    bool awake_ = true;
-    uint32_t sleep_at_ms_ = 0;
+    uint32_t dim_after_ms_;
+    uint32_t off_after_ms_;
+    BacklightLevel level_ = BacklightLevel::Full;
+    uint32_t last_activity_ms_ = 0;
 };
 
 // Stabilises the voltage-derived battery percentage for display. Measured on the StickS3:

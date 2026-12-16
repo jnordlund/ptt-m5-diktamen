@@ -77,8 +77,8 @@ std::unique_ptr<ptt::SessionController> g_controller;
 std::unique_ptr<ptt::HandsetAudio> g_audio;
 std::unique_ptr<ptt::BridgeLink> g_bridge_link;
 ptt::HandsetUi g_ui;
-ptt::BacklightController g_backlight(ptt::config::kIdleBacklightTimeoutMs,
-                                     ptt::config::kWakeDisplayDurationMs);
+ptt::BacklightController g_backlight(ptt::config::kBacklightDimAfterMs,
+                                     ptt::config::kBacklightOffAfterMs);
 bool g_btn_b_woke_screen = false;
 bool g_boot_ok = false;
 ptt::IdleSleepPolicy g_idle_sleep(ptt::config::kDeepSleepAfterIdleMs);
@@ -127,7 +127,7 @@ void enter_deep_sleep() {
     }
     // Mic/speaker are already idle (codec powered down). Blank and sleep the panel, then
     // hold the backlight pin low: digital pads float in deep sleep and could light it.
-    g_ui.set_backlight(false);
+    g_ui.set_backlight(ptt::BacklightLevel::Off);
     M5.Display.sleep();
     gpio_set_direction(kBacklightGpio, GPIO_MODE_OUTPUT);
     gpio_set_level(kBacklightGpio, 0);
@@ -342,7 +342,7 @@ void loop() {
 
     // 2. BtnB pressed:
     //    - During an active Dictation Session -> cancel immediately.
-    //    - Outside capture -> wake backlight (5 s if asleep, keeping Enter suppressed on wake).
+    //    - Outside capture -> wake backlight (keeping Enter suppressed if the screen was off).
     if (btn_b_live && M5.BtnB.wasPressed()) {
         const bool audio_capturing = g_audio->is_capturing();
         if (audio_capturing) {
@@ -362,7 +362,7 @@ void loop() {
             const bool was_awake = g_backlight.on_user_wake(now_ms);
             g_btn_b_woke_screen = !was_awake;
             if (!was_awake) {
-                Serial.println("[handset] BtnB woke screen for 5 s");
+                Serial.println("[handset] BtnB woke screen");
             }
         }
     }
@@ -403,7 +403,7 @@ void loop() {
     // 4. BtnA pressed -> wake screen, start Dictation Session, play Start-Chirp, and open Mic.
     if (M5.BtnA.wasPressed()) {
         g_backlight.on_activity(now_ms);
-        g_ui.set_backlight(true);
+        g_ui.set_backlight(ptt::BacklightLevel::Full);
         bool should_capture = false;
         bool muted_for_start = false;
         if (ptt::MutexGuard lock(g_state_mutex); lock) {
@@ -463,7 +463,7 @@ void loop() {
 
     PTT_PROF(mark(ptt::diag::LoopSection::Tick));
 
-    // 7. Update backlight idle sleep (15 s idle / 5 s BtnB wake), render UI, then play Chirp.
+    // 7. Update backlight (full 5 s, dimmed until 30 s, then off), render UI, then play Chirp.
     ptt::UiFrame frame{};
     ptt::ChirpKind pending_chirp = ptt::ChirpKind::None;
     bool muted = false;
@@ -479,7 +479,7 @@ void loop() {
     const bool is_idle = (frame.session.phase == ptt::UiPhase::Ready ||
                           frame.session.phase == ptt::UiPhase::Connecting);
     g_backlight.tick(frame.now_ms, is_idle);
-    g_ui.set_backlight(g_backlight.is_awake());
+    g_ui.set_backlight(g_backlight.level());
 
     if (g_backlight.is_awake()) {
         frame.connection =

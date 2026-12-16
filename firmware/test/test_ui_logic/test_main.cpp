@@ -10,50 +10,70 @@
 
 namespace {
 
-void test_backlight_sleeps_after_15s_idle_and_wakes_for_5s_on_btn_b() {
-    ptt::BacklightController bl(15000, 5000);
+void test_backlight_dims_after_5s_and_turns_off_after_30s_idle() {
+    using ptt::BacklightLevel;
+    ptt::BacklightController bl(5000, 30000);
 
-    // Starts awake at boot
+    // Starts at full brightness at boot
     bl.reset_at_boot(0);
-    TEST_ASSERT_TRUE(bl.is_awake());
+    TEST_ASSERT_EQUAL(BacklightLevel::Full, bl.level());
 
-    // Active before 15 s idle
-    bl.tick(14999, /*is_idle=*/true);
+    // Full until 5 s idle, then dimmed (still awake) until 30 s, then off (even on USB-C)
+    bl.tick(4999, /*is_idle=*/true);
+    TEST_ASSERT_EQUAL(BacklightLevel::Full, bl.level());
+    bl.tick(5000, /*is_idle=*/true);
+    TEST_ASSERT_EQUAL(BacklightLevel::Dim, bl.level());
     TEST_ASSERT_TRUE(bl.is_awake());
-
-    // Turns off at 15 s idle (even on USB-C)
-    bl.tick(15000, /*is_idle=*/true);
+    bl.tick(29999, /*is_idle=*/true);
+    TEST_ASSERT_EQUAL(BacklightLevel::Dim, bl.level());
+    bl.tick(30000, /*is_idle=*/true);
+    TEST_ASSERT_EQUAL(BacklightLevel::Off, bl.level());
     TEST_ASSERT_FALSE(bl.is_awake());
 
-    // BtnB press while asleep wakes for 5 s and reports it was asleep (so #14 won't send Enter)
-    const bool was_awake = bl.on_user_wake(20000);
-    TEST_ASSERT_FALSE(was_awake);
-    TEST_ASSERT_TRUE(bl.is_awake());
-
-    bl.tick(24999, /*is_idle=*/true);
-    TEST_ASSERT_TRUE(bl.is_awake());
-
-    bl.tick(25000, /*is_idle=*/true);
-    TEST_ASSERT_FALSE(bl.is_awake());
-
-    // Activity (e.g. ON AIR / Transcribing / Result) wakes immediately and stays awake while non-idle
-    bl.on_activity(30000);
-    TEST_ASSERT_TRUE(bl.is_awake());
+    // Activity (e.g. ON AIR / Transcribing / Result) restores full brightness and holds it
+    // while non-idle; the schedule restarts from the last non-idle tick
+    bl.on_activity(40000);
+    TEST_ASSERT_EQUAL(BacklightLevel::Full, bl.level());
     bl.tick(60000, /*is_idle=*/false);
-    TEST_ASSERT_TRUE(bl.is_awake());
+    TEST_ASSERT_EQUAL(BacklightLevel::Full, bl.level());
+    bl.tick(64999, /*is_idle=*/true);
+    TEST_ASSERT_EQUAL(BacklightLevel::Full, bl.level());
+    bl.tick(65000, /*is_idle=*/true);
+    TEST_ASSERT_EQUAL(BacklightLevel::Dim, bl.level());
+    bl.tick(90000, /*is_idle=*/true);
+    TEST_ASSERT_EQUAL(BacklightLevel::Off, bl.level());
+}
 
-    // Once back to idle at 60000, counts 15 s from the last non-idle tick
-    bl.tick(74999, /*is_idle=*/true);
-    TEST_ASSERT_TRUE(bl.is_awake());
-    bl.tick(75000, /*is_idle=*/true);
+void test_backlight_btn_b_wake_follows_the_same_schedule() {
+    using ptt::BacklightLevel;
+    ptt::BacklightController bl(5000, 30000);
+    bl.reset_at_boot(0);
+    bl.tick(30000, /*is_idle=*/true);
     TEST_ASSERT_FALSE(bl.is_awake());
 
-    // Calling on_user_wake while already awake keeps it awake for full idle window and returns true
-    bl.on_activity(80000);
-    TEST_ASSERT_TRUE(bl.on_user_wake(81000));
-    bl.tick(95999, /*is_idle=*/true);
-    TEST_ASSERT_TRUE(bl.is_awake());
-    bl.tick(96000, /*is_idle=*/true);
+    // BtnB while off wakes at full brightness and reports it was off (so it won't send Enter)
+    TEST_ASSERT_FALSE(bl.on_user_wake(40000));
+    TEST_ASSERT_EQUAL(BacklightLevel::Full, bl.level());
+    bl.tick(45000, /*is_idle=*/true);
+    TEST_ASSERT_EQUAL(BacklightLevel::Dim, bl.level());
+
+    // BtnB while dimmed counts as already on and restores full brightness
+    TEST_ASSERT_TRUE(bl.on_user_wake(50000));
+    TEST_ASSERT_EQUAL(BacklightLevel::Full, bl.level());
+    bl.tick(54999, /*is_idle=*/true);
+    TEST_ASSERT_EQUAL(BacklightLevel::Full, bl.level());
+    bl.tick(79999, /*is_idle=*/true);
+    TEST_ASSERT_EQUAL(BacklightLevel::Dim, bl.level());
+    bl.tick(80000, /*is_idle=*/true);
+    TEST_ASSERT_EQUAL(BacklightLevel::Off, bl.level());
+}
+
+void test_backlight_stays_off_across_millis_wrap() {
+    ptt::BacklightController bl(5000, 30000);
+    bl.reset_at_boot(0xFFFFF000U);
+    bl.tick(0xFFFFF000U + 30000U, /*is_idle=*/true); // wraps past 0
+    TEST_ASSERT_FALSE(bl.is_awake());
+    bl.tick(0xFFFFF000U, /*is_idle=*/true); // ~49 days later the raw difference is small again
     TEST_ASSERT_FALSE(bl.is_awake());
 }
 
@@ -183,7 +203,9 @@ void test_battery_filter_follows_level_both_ways_on_usb() {
 
 int main() {
     UNITY_BEGIN();
-    RUN_TEST(test_backlight_sleeps_after_15s_idle_and_wakes_for_5s_on_btn_b);
+    RUN_TEST(test_backlight_dims_after_5s_and_turns_off_after_30s_idle);
+    RUN_TEST(test_backlight_btn_b_wake_follows_the_same_schedule);
+    RUN_TEST(test_backlight_stays_off_across_millis_wrap);
     RUN_TEST(test_vu_level_maps_silence_speech_and_clipping_and_smooths_decay);
     RUN_TEST(test_wrap_utf8_preview_wraps_swedish_words_and_ellipsizes_cleanly);
     RUN_TEST(test_battery_filter_follows_boot_sag_then_only_decreases_on_battery);

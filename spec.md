@@ -117,7 +117,7 @@ sequenceDiagram
 ### Screen UX (`135 × 240`, portrait `rotation = 0`)
 - **Fixed top bar (~24 px):** Connection dot (green = ready, yellow = connecting, red = offline), mute icon (when muted), battery percentage (red `< 15 %`) + charging icon on USB-C.
 - **5 main modes:**
-  1. **Idle:** `READY` / `CONNECTING...`. The backlight turns off after `15 s` of inactivity (also on USB-C).
+  1. **Idle:** `READY` / `CONNECTING...`. After any activity (a press, a wake, the end of a session) the backlight stays at full brightness for `5 s`, is then dimmed (brightness `25` of `255`, full is `160`) until `30 s` and then turns off (also on USB-C).
   2. **ON AIR:** Red frame + `ON AIR`, timer (`00:04 / 60s`), live **VU meter** (~30 FPS) + a yellow `BUFFERING` badge while Wi-Fi reconnects.
   3. **Transcribing:** `"Transcribing..."`.
   4. **Result:** Green check + `latency_ms` + word-wrapped Swedish text (`M5GFX` UTF-8 font with `åäö`, cut with `...` after ~5–6 lines) for `4 s`.
@@ -133,8 +133,8 @@ sequenceDiagram
   - **Hold `BtnA`:** Push-to-talk (**Dictation Session**).
   - **Press `BtnB` *while* recording:** **Cancel (`cancel`)**: discards the buffer, sends `cancel`, plays the Cancel **Chirp**, shows `"Cancelled"` and ignores `BtnA` until it is released.
   - **Double-click `BtnB` when idle:** Toggle **Chirp** sound on/muted (stored in NVS/`Preferences`).
-  - **Single-click `BtnB` with the screen off:** Wake the screen for `5 s` to check battery and **Bridge** status (does **not** send `enter`).
-  - **Single-click `BtnB` with the screen on (not while recording):** Send `{"type":"enter"}` to the **Bridge** to confirm/submit the typed text with `Return`.
+  - **Single-click `BtnB` with the screen off:** Wake the screen (same full/dimmed/off schedule as above) to check battery and **Bridge** status (does **not** send `enter`).
+  - **Single-click `BtnB` with the screen on, full or dimmed (not while recording):** Send `{"type":"enter"}` to the **Bridge** to confirm/submit the typed text with `Return`.
 
 ---
 
