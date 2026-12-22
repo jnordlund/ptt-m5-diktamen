@@ -315,6 +315,8 @@ impl StatusModel {
             BridgeEvent::ModelLoading { name, path } => {
                 self.loading_model = Some((name.clone(), path.clone()));
                 self.model_error = None;
+                // After a failed start, a new model means a new attempt.
+                self.startup_error = None;
             }
             BridgeEvent::ModelLoaded {
                 name,
@@ -333,7 +335,10 @@ impl StatusModel {
                 self.loading_model = None;
                 self.model_error = Some(format!("{name}: {message}"));
             }
-            BridgeEvent::StartupFailed { message } => self.startup_error = Some(message.clone()),
+            BridgeEvent::StartupFailed { message } => {
+                self.loading_model = None;
+                self.startup_error = Some(message.clone());
+            }
             BridgeEvent::AccessibilityTrusted(trusted) => self.accessibility_trusted = *trusted,
             BridgeEvent::Settings(status) => self.settings = status.clone(),
             BridgeEvent::Paused(paused) => {
