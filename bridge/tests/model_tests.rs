@@ -340,3 +340,36 @@ fn models_next_to_lists_the_folder_of_the_active_model() {
     assert_eq!(models.len(), 2);
     assert!(models.iter().any(|m| m.name == "pianissimo" && m.active));
 }
+
+#[tokio::test]
+async fn first_model_can_be_chosen_after_the_configured_one_fails() {
+    let f = fixture();
+    let missing = f.models.join("broken.gguf");
+    f.store.update(Setting::ModelPath(missing.clone())).unwrap();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let loader = fake_loader(None, Arc::default());
+    let load = |path: &Path| {
+        ModelManager::load(
+            path.to_path_buf(),
+            Arc::clone(&f.store),
+            Arc::clone(&loader),
+            EventSink::new(tx.clone()),
+        )
+    };
+
+    assert!(load(&missing).await.is_err());
+    assert_eq!(next_event(&mut events).await, loading(missing.clone()));
+
+    // Another file that fails to load is not saved.
+    assert!(load(&f.models.join("broken-too.gguf")).await.is_err());
+    next_event(&mut events).await;
+    assert_eq!(f.store.current().model_path, missing);
+
+    let chosen = f.models.join("kb-whisper-small.bin");
+    let manager = load(&chosen).await.unwrap();
+    assert_eq!(next_event(&mut events).await, loading(chosen.clone()));
+    assert_eq!(next_event(&mut events).await, loaded(chosen.clone(), false));
+    assert_eq!(manager.active_path(), chosen);
+    let saved = std::fs::read_to_string(&f.config_path).unwrap();
+    assert!(saved.contains("kb-whisper-small.bin"), "{saved}");
+}

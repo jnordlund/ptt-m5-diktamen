@@ -7,7 +7,7 @@ use crate::settings::{LiveConfig, SettingsStore};
 use crate::status::{BridgeEvent, EventSink};
 use crate::transcriber::{LocalTranscriber, Transcriber};
 use crate::ws::{Bridge, BridgeHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -46,29 +46,32 @@ impl Listener {
 }
 
 impl RunningBridge {
-    /// Load and warm up the model, bind the listener and advertise over mDNS.
+    /// Load and warm up the configured model, bind the listener and advertise over mDNS.
     pub async fn start(
         store: &Arc<SettingsStore>,
+        events: Option<mpsc::UnboundedSender<BridgeEvent>>,
+    ) -> Result<Self, ServiceError> {
+        let model_path = store.current().model_path.clone();
+        Self::start_with_model(store, model_path, events).await
+    }
+
+    /// Like [`RunningBridge::start`] with the model at `model_path`, which is
+    /// saved to `config.toml` once it has loaded.
+    pub async fn start_with_model(
+        store: &Arc<SettingsStore>,
+        model_path: PathBuf,
         events: Option<mpsc::UnboundedSender<BridgeEvent>>,
     ) -> Result<Self, ServiceError> {
         let config = store.current();
         let sink = events.clone().map(EventSink::new).unwrap_or_default();
 
-        let loader = local_model_loader(store.live());
-        let model_path = config.model_path.clone();
-        let load = Arc::clone(&loader);
-        let transcriber = tokio::task::spawn_blocking(move || load(&model_path)).await??;
-        sink.emit(BridgeEvent::model_loaded(
-            &config.model_path,
-            transcriber.as_ref(),
-        ));
-        let models = ModelManager::start(
-            transcriber,
-            config.model_path.clone(),
+        let models = ModelManager::load(
+            model_path,
             Arc::clone(store),
-            loader,
+            local_model_loader(store.live()),
             sink.clone(),
-        );
+        )
+        .await?;
 
         let mut bridge = Self {
             store: Arc::clone(store),

@@ -257,6 +257,21 @@ fn startup_failure_and_config_errors_are_shown_as_short_single_lines() {
 }
 
 #[test]
+fn choosing_a_model_after_a_failed_start_clears_the_error() {
+    let mut m = StatusModel::default();
+    m.apply(&loading("/models/missing.gguf"));
+    m.apply(&BridgeEvent::StartupFailed {
+        message: "not found".into(),
+    });
+    assert_eq!(m.icon(), StatusIcon::NeedsAttention);
+    assert!(m.loading_model.is_none());
+
+    m.apply(&loading(PIANISSIMO));
+    assert_eq!(m.icon(), StatusIcon::LoadingModel);
+    assert!(m.startup_error.is_none());
+}
+
+#[test]
 fn restart_hint_and_fixed_actions_without_settings() {
     let mut m = ready_model();
     assert_eq!(

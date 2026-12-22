@@ -2,7 +2,8 @@
 //! a background thread and reports [`BridgeEvent`]s that are rendered into
 //! the Status Menu (`spec.md` §9, ADR-0001).
 
-use crate::model::models_next_to;
+use crate::config::Config;
+use crate::model::{model_path_changed, models_next_to};
 use crate::service::{
     forward_settings_status, shutdown_signal, warn_if_accessibility_missing, watch_accessibility,
     RunningBridge,
@@ -220,19 +221,33 @@ fn runtime_main(
         };
         tokio::pin!(exit_requested);
 
-        let bridge = tokio::select! {
-            started = RunningBridge::start(&store, Some(events_tx)) => started,
-            exit = &mut exit_requested => return exit,
-        };
-        let mut bridge = match bridge {
-            Ok(bridge) => bridge,
-            Err(err) => {
-                error!("Bridge failed to start: {err}");
-                sink.emit(BridgeEvent::StartupFailed {
-                    message: err.to_string(),
-                });
-                return (&mut exit_requested).await;
+        // A failed start (e.g. no model file on a new Mac) is retried when the
+        // user picks another model in the menu or in config.toml.
+        let mut config_rx = store.live().subscribe();
+        let mut config_path = store.current().model_path.clone();
+        let mut model_path = config_path.clone();
+        let mut bridge = loop {
+            let started = tokio::select! {
+                started = RunningBridge::start_with_model(
+                    &store,
+                    model_path,
+                    Some(events_tx.clone()),
+                ) => started,
+                exit = &mut exit_requested => return exit,
+            };
+            match started {
+                Ok(bridge) => break bridge,
+                Err(err) => {
+                    error!("Bridge failed to start: {err}");
+                    sink.emit(BridgeEvent::StartupFailed {
+                        message: err.to_string(),
+                    });
+                }
             }
+            model_path = tokio::select! {
+                path = next_model_choice(&mut commands, &mut config_rx, &mut config_path) => path,
+                exit = &mut exit_requested => return exit,
+            };
         };
 
         let exit = loop {
@@ -264,6 +279,24 @@ fn runtime_main(
     // A model load still running on a blocking thread must not hold up Quit.
     runtime.shutdown_timeout(Duration::from_millis(300));
     post_finished(exit);
+}
+
+/// The next model picked in the menu or in `config.toml` while the Bridge is
+/// not running.
+async fn next_model_choice(
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    config: &mut watch::Receiver<Arc<Config>>,
+    config_path: &mut PathBuf,
+) -> PathBuf {
+    loop {
+        tokio::select! {
+            Some(command) = commands.recv() => match command {
+                Command::SwapModel(path) => return path,
+                Command::SetPaused(_) => {} // Nothing is running to pause.
+            },
+            path = model_path_changed(config, config_path) => return path,
+        }
+    }
 }
 
 async fn wait_for_exit_request(exit_rx: &mut watch::Receiver<Option<Exit>>) -> Exit {
@@ -714,4 +747,22 @@ fn prompt_for_accessibility() {
     // SAFETY: `options` is a valid CFDictionary for the duration of the call.
     let trusted = unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) };
     info!("Accessibility prompt shown (currently trusted: {trusted})");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_model_picked_in_the_menu_is_used_while_the_bridge_is_not_running() {
+        let (tx, mut commands) = mpsc::unbounded_channel();
+        let config = Config::default();
+        let mut config_path = config.model_path.clone();
+        let (_config_tx, mut config_rx) = watch::channel(Arc::new(config));
+        tx.send(Command::SetPaused(true)).unwrap();
+        tx.send(Command::SwapModel("/models/chosen.gguf".into()))
+            .unwrap();
+        let path = next_model_choice(&mut commands, &mut config_rx, &mut config_path).await;
+        assert_eq!(path, PathBuf::from("/models/chosen.gguf"));
+    }
 }

@@ -93,6 +93,24 @@ pub struct ModelManager {
 }
 
 impl ModelManager {
+    /// Load and warm up the first model, then serve it. A `path` other than the
+    /// configured one is saved as `model_path` once it has loaded.
+    pub async fn load(
+        path: PathBuf,
+        store: Arc<SettingsStore>,
+        loader: ModelLoader,
+        events: EventSink,
+    ) -> Result<Self, TranscribeError> {
+        events.emit(BridgeEvent::ModelLoading {
+            name: model_name_of(&path),
+            path: path.clone(),
+        });
+        let transcriber = load_blocking(&loader, &path).await?;
+        save_model_path(&store, &path);
+        events.emit(BridgeEvent::model_loaded(&path, transcriber.as_ref()));
+        Ok(Self::start(transcriber, path, store, loader, events))
+    }
+
     /// Start serving `initial` (loaded from `initial_path`). Must be called
     /// inside a tokio runtime. External edits of `model_path` in the store
     /// trigger the same hot-swap as [`ModelManager::swap_model`].
@@ -181,16 +199,7 @@ impl Swapper {
             });
             announced_loading = true;
             info!("Loading model {} in the background", path.display());
-            let loader = Arc::clone(&self.loader);
-            let load_path = path.clone();
-            let result = tokio::task::spawn_blocking(move || loader(&load_path))
-                .await
-                .unwrap_or_else(|err| {
-                    Err(TranscribeError::Load {
-                        path: path.display().to_string(),
-                        message: format!("loader panicked: {err}"),
-                    })
-                });
+            let result = load_blocking(&self.loader, &path).await;
 
             let superseded = requests.has_changed().unwrap_or(false) && *requests.borrow() != path;
             if superseded {
@@ -220,11 +229,7 @@ impl Swapper {
         self.slot.set(transcriber);
         *self.active_path.lock().expect("active path poisoned") = path.clone();
         info!("Switched to model {}", model_name_of(&path));
-        if self.store.current().model_path != path {
-            if let Err(err) = self.store.update(Setting::ModelPath(path)) {
-                warn!("Model switched, but model_path could not be saved: {err}");
-            }
-        }
+        save_model_path(&self.store, &path);
         self.announce_loaded();
     }
 
@@ -234,6 +239,49 @@ impl Swapper {
             &self.active(),
             transcriber.as_ref(),
         ));
+    }
+}
+
+/// Run `loader` on a blocking thread; a panic becomes a load error.
+async fn load_blocking(
+    loader: &ModelLoader,
+    path: &Path,
+) -> Result<Arc<dyn Transcriber>, TranscribeError> {
+    let loader = Arc::clone(loader);
+    let load_path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || loader(&load_path))
+        .await
+        .unwrap_or_else(|err| {
+            Err(TranscribeError::Load {
+                path: path.display().to_string(),
+                message: format!("loader panicked: {err}"),
+            })
+        })
+}
+
+fn save_model_path(store: &SettingsStore, path: &Path) {
+    if store.current().model_path != path {
+        if let Err(err) = store.update(Setting::ModelPath(path.to_path_buf())) {
+            warn!("Model loaded, but model_path could not be saved: {err}");
+        }
+    }
+}
+
+/// Wait until `model_path` in the live settings differs from `last`, then
+/// update `last` and return the new path.
+pub async fn model_path_changed(
+    config: &mut watch::Receiver<Arc<Config>>,
+    last: &mut PathBuf,
+) -> PathBuf {
+    loop {
+        let path = config.borrow_and_update().model_path.clone();
+        if path != *last {
+            *last = path.clone();
+            return path;
+        }
+        if config.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
     }
 }
 
@@ -248,13 +296,7 @@ async fn follow_config(
     requests: watch::Sender<PathBuf>,
 ) {
     loop {
-        let path = config.borrow_and_update().model_path.clone();
-        if path != last {
-            last = path.clone();
-            requests.send_replace(path);
-        }
-        if config.changed().await.is_err() {
-            break;
-        }
+        let path = model_path_changed(&mut config, &mut last).await;
+        requests.send_replace(path);
     }
 }
