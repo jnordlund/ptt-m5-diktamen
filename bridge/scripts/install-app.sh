@@ -29,6 +29,9 @@ warn() { printf 'warning: %s\n' "$*" >&2; }
 
 # 1. Build and assemble the bundle -------------------------------------------
 step "Building ptt-bridge (release)"
+# Without this, the C++ parts target the macOS version of the build machine.
+MACOSX_DEPLOYMENT_TARGET=$(plutil -extract LSMinimumSystemVersion raw macos/Info.plist)
+export MACOSX_DEPLOYMENT_TARGET
 cargo build --release
 
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
@@ -53,7 +56,11 @@ if [[ -z "$identity" ]]; then
   warn "macOS may ask for the Accessibility grant again after every build."
 fi
 step "Signing with: $identity"
-codesign --force --options runtime --sign "$identity" "$app"
+timestamp=--timestamp=none
+if [[ "${PTT_SIGN_TIMESTAMP:-}" == 1 ]]; then
+  timestamp=--timestamp # notarization requires a secure timestamp (release.sh)
+fi
+codesign --force --options runtime "$timestamp" --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 codesign --display --requirements - "$app" 2>/dev/null | sed -n 's/^designated => /designated requirement: /p'
 

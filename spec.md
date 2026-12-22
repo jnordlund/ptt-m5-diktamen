@@ -307,6 +307,7 @@ The network settings `bind_addr`, `port` and `auth_token` are edited only in `co
 - **Listing:** the menu lists `*.gguf` and `*.bin` in the folder of the current `model_path` (default `~/Library/Application Support/com.pais.handy/models/`), sorted by name. "Choose File…" opens an `NSOpenPanel`.
 - **Formats:** `transcribe-cpp` 0.6 reads GGUF and whisper.cpp `.bin` and detects the format from the file header. Both `pianissimo-sv-Q8_0.gguf` (Parakeet) and `kb-whisper-*-q5_0.bin` (Whisper) therefore work.
 - **Model Swap:** the new model is loaded and warmed up (`0.5 s` of silence) on a background thread while the old one keeps serving **Dictation Sessions**. When the new one is ready, it is swapped in atomically between two sessions and the old one is released. On failure the old model is kept, the menu shows the error, and `model_path` is not written.
+- **No model at start:** if the configured model cannot be loaded (for example on a new Mac), the menu shows the error and the Bridge waits. Choosing a model in the menu, or changing `model_path` in `config.toml`, starts it without a restart. A model chosen in the menu is saved to `model_path` only once it has loaded.
 - The **Handset** does not need to be told. The model name in the next `hello` (on reconnect) reflects the new model.
 
 ### Language
@@ -333,11 +334,11 @@ Without `launchd` there is no stdout redirection, so the app writes the `tracing
 ### Installation, signing & start at login
 - **Installation:** `bridge/scripts/install-app.sh` builds `--release`, assembles `PTT Bridge.app` from `bridge/macos/Info.plist` and the icon, signs it, copies it to `/Applications` with `ditto`, stops and removes the old LaunchAgent (`launchctl bootout` + delete the plist) and starts the app. The first launch from `/Applications` turns on start at login; if it is turned off in the menu, it stays off.
 - **Signing:** with a fixed identity (`PTT_SIGN_IDENTITY`, e.g. `Apple Development: …`) and a stable bundle ID. The Accessibility permission is then tied to the app's designated requirement and survives rebuilds. Ad hoc signing (`-`) is allowed, but the script warns that the permission may have to be granted again after every build.
+- **Releases:** `bridge/scripts/release.sh` builds a DMG signed with Developer ID. With `--publish` it is also notarized and published as a GitHub release, under both a versioned name and the fixed name `PTT_Bridge-latest.dmg` (see `bridge/macos/README.md`).
 - **Start at login:** `SMAppService.mainApp` (`register`/`unregister`) replaces the `launchd` plist. The checkbox in the menu reflects `SMAppService.status` and is shown only when the app runs from `/Applications`. When macOS requires approval, the row reads "Open at Login: Approve in System Settings…" and opens Login Items. Since `KeepAlive` is gone, a crashed Bridge is not restarted automatically. That is accepted (see ADR-0001).
 - `bridge/launchd/` was removed once the app was verified. Headless mode can still be run from the terminal.
 
 ### Outside Phase 3 (the Bridge app)
 - Real mic gain on the Handset (`ES8311` PGA) and **Chirp** volume set from the Bridge.
 - A settings window (SwiftUI or AppKit); everything fits in the **Status Menu** and `config.toml`.
-- Notarization and distribution to other users.
 - Smart mode, Deep Sleep and IMU wake (still separate Phase 3 tracks).

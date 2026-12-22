@@ -46,10 +46,37 @@ The script picks the identity in this order:
    after every build.
 
 An Apple Development certificate is enough for an app you build and run on your
-own Mac. Notarization and Developer ID are only needed to hand the app to
-other Macs, which is outside Phase 3. To renew or create certificates, use the
-`asc` CLI (`asc certificates list`, `asc certificates create`) or Xcode →
-Settings → Accounts.
+own Mac. To renew or create certificates, use the `asc` CLI
+(`asc certificates list`, `asc certificates create`) or Xcode → Settings →
+Accounts.
+
+Releases are signed with Developer ID, which gives a different designated
+requirement. If you switch between a local build and a released one, macOS
+asks for Accessibility again.
+
+## Releasing
+
+`scripts/release.sh` builds a DMG for other Macs, signed with the
+`Developer ID Application` certificate.
+
+1. Set `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and
+   merge to `main`.
+2. Run `scripts/release.sh` to build and sign the DMG in `target/release-dmg/`.
+   Nothing is uploaded.
+3. Run `scripts/release.sh --publish` on an up-to-date, clean `main`. It builds
+   the DMG again, has Apple notarize it, staples the ticket, and creates the
+   GitHub release `v<version>`.
+
+Notarization uses the default App Store Connect API key in `asc`
+(`asc auth status`).
+
+Every release holds the same DMG under two names: `PTT_Bridge-<version>.dmg` and
+`PTT_Bridge-latest.dmg`. GitHub sends `releases/latest/download/<file>` to the
+newest release, so this link never changes:
+
+<https://github.com/jnordlund/ptt-m5-diktamen/releases/latest/download/PTT_Bridge-latest.dmg>
+
+Drafts and pre-releases do not count as the latest release.
 
 ## Granting Accessibility (once)
 

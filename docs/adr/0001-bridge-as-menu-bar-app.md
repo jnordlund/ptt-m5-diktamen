@@ -40,4 +40,4 @@ The **Bridge** becomes `PTT Bridge.app`, installed in `/Applications`, running a
 - The app has to write its own log file, since `launchd` no longer redirects stdout and stderr.
 - `bridge/launchd/` is deleted once the app is verified, and the install script removes an existing LaunchAgent.
 - `main.rs` has to be restructured (main-thread AppKit loop, background runtime), and `Config` moves from an `Arc<Config>` fixed at startup to a shared, swappable settings value.
-- Distribution stays personal: no notarization or DMG.
+- Distribution stays personal: no notarization or DMG. *Changed 2026-12-22: from 0.1.0 the Bridge is also released as a notarized DMG signed with Developer ID (`bridge/scripts/release.sh`).*
