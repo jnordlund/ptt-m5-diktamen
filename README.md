@@ -13,12 +13,14 @@ Wireless push-to-talk dictation. Hold the button on an M5Stack StickS3 and speak
 
 | Do this | What happens |
 | --- | --- |
-| **Hold `BtnA`** (front) | Records while you hold it, up to 60 s. Release it and the text is pasted at the cursor on your Mac. |
+| **Hold `BtnA`** (front) | Records while you hold it, up to 120 s. Release it and the text is pasted at the cursor on your Mac. |
 | **Press `BtnB`** (side) while recording | Cancels. Nothing is pasted. |
 | **Click `BtnB`** with the screen on | Presses `Return` on your Mac, for example to send the message you just dictated. |
 | **Click `BtnB`** with the screen off | Only wakes the screen, so you can check battery and connection. |
 | **Double-click `BtnB`** when idle | Turns the start and stop sounds off or on. |
 | **Click the power button** (side) | Turns the Handset on, or restarts it. Double-click turns it off. |
+
+The Bridge also defaults to 120 seconds. If your `~/.config/ptt-m5-diktamen/config.toml` sets `max_duration_s = 60`, change it to `max_duration_s = 120` and reconnect the Handset to use the full two minutes. The Bridge discards audio beyond your configured limit.
 
 The dot at the top of the screen shows the connection to the Bridge: green is ready, yellow is connecting, red is offline.
 

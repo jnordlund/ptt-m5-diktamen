@@ -7,7 +7,7 @@
 namespace ptt {
 
 // Lock-free single-producer / single-consumer (SPSC) byte ring buffer backed by
-// caller-owned storage (4 MB PSRAM on Handset).
+// caller-owned storage (4 MiB PSRAM on Handset).
 class PcmRingBuffer {
 public:
     PcmRingBuffer(uint8_t* storage, size_t capacity);

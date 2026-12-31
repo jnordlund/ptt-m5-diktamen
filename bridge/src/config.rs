@@ -7,7 +7,7 @@ pub const DEFAULT_PORT: u16 = 8765;
 pub const DEFAULT_LANGUAGE: &str = "sv";
 pub const DEFAULT_MIN_DURATION_MS: u64 = 250;
 pub const DEFAULT_MIN_RMS: f32 = 0.04;
-pub const DEFAULT_MAX_DURATION_S: u64 = 60;
+pub const DEFAULT_MAX_DURATION_S: u64 = 120;
 pub const DEFAULT_RESTORE_DELAY_MS: u64 = 150;
 pub const DEFAULT_TRAILING_SPACE: bool = false;
 /// `language` value that lets the model autodetect the spoken language.

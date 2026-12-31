@@ -49,8 +49,8 @@ struct OutboundAction {
 struct SessionConfig {
     uint32_t sample_rate_hz = 16000;
     size_t ws_frame_bytes = 1280;
-    uint32_t max_session_ms = 60000;
-    size_t max_session_bytes = 1920000;
+    uint32_t max_session_ms = 120000;
+    size_t max_session_bytes = 3840000;
     uint32_t post_stop_timeout_ms = 10000;
     uint32_t result_display_ms = 4000;
     uint32_t notice_display_ms = 2000;

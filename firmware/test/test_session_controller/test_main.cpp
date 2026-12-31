@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "config.h"
 #include "pcm_ring_buffer.h"
 #include "protocol.h"
 #include "session_controller.h"
@@ -145,7 +146,7 @@ void test_offline_buffering_flushes_in_burst_when_hello_arrives_without_clipping
     TEST_ASSERT_EQUAL_STRING("{\"type\":\"stop\",\"session_id\":1}", stop_action.text.c_str());
 }
 
-void test_reaching_60s_cap_auto_stops_and_waits_for_capture_drain_and_release() {
+void test_reaching_120s_cap_auto_stops_and_waits_for_capture_drain_and_release() {
     std::vector<uint8_t> storage(16384, 0);
     ptt::PcmRingBuffer ring(storage.data(), storage.size());
     ptt::SessionController ctrl;
@@ -155,26 +156,26 @@ void test_reaching_60s_cap_auto_stops_and_waits_for_capture_drain_and_release() 
     ctrl.on_button_a_down(1000, 75, ring);
     TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, ctrl.next_outbound(1000, ring).kind);
 
-    // Just before 60 s -> still capturing
-    ctrl.tick(60999, ring);
+    // Just before 120 s -> still capturing
+    ctrl.tick(120999, ring);
     TEST_ASSERT_TRUE(ctrl.is_capturing());
 
-    // At 60 s -> capture stops, but stop frame waits until DMA drain confirms on_capture_stopped
-    ctrl.tick(61000, ring);
+    // At 120 s -> capture stops, but stop frame waits until DMA drain confirms on_capture_stopped
+    ctrl.tick(121000, ring);
     TEST_ASSERT_FALSE(ctrl.is_capturing());
-    TEST_ASSERT_EQUAL(ptt::UiPhase::Transcribing, ctrl.ui_snapshot(61000).phase);
-    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(61000, ring).kind);
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Transcribing, ctrl.ui_snapshot(121000).phase);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(121000, ring).kind);
 
     // Final 20 ms DMA buffer arrives before stop_capture() finishes
     std::vector<uint8_t> tail_chunk(640, 0x77);
     ring.write(tail_chunk.data(), tail_chunk.size());
-    ctrl.on_capture_stopped(61020);
+    ctrl.on_capture_stopped(121020);
 
-    const auto tail_action = ctrl.next_outbound(61020, ring);
+    const auto tail_action = ctrl.next_outbound(121020, ring);
     TEST_ASSERT_EQUAL(ptt::OutboundKind::Binary, tail_action.kind);
     TEST_ASSERT_EQUAL_UINT32(640, tail_action.binary.size());
 
-    const auto stop_action = ctrl.next_outbound(61020, ring);
+    const auto stop_action = ctrl.next_outbound(121020, ring);
     TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, stop_action.kind);
     TEST_ASSERT_EQUAL_STRING("{\"type\":\"stop\",\"session_id\":1}", stop_action.text.c_str());
 
@@ -183,17 +184,58 @@ void test_reaching_60s_cap_auto_stops_and_waits_for_capture_drain_and_release() 
     result.type = ptt::BridgeEventType::Result;
     result.session_id = 1;
     result.text = "Lång diktering.";
-    ctrl.on_bridge_event(result, 61100);
+    ctrl.on_bridge_event(result, 121100);
 
-    ctrl.on_button_a_down(61200, 75, ring);
+    ctrl.on_button_a_down(121200, 75, ring);
     TEST_ASSERT_FALSE(ctrl.is_capturing());
     TEST_ASSERT_EQUAL_UINT64(1, ctrl.active_session_id());
 
     // Release and press again -> starts session 2
-    ctrl.on_button_a_up(61300);
-    ctrl.on_button_a_down(61400, 75, ring);
+    ctrl.on_button_a_up(121300);
+    ctrl.on_button_a_down(121400, 75, ring);
     TEST_ASSERT_TRUE(ctrl.is_capturing());
     TEST_ASSERT_EQUAL_UINT64(2, ctrl.active_session_id());
+}
+
+void test_two_minutes_offline_flush_in_order_on_reconnect() {
+    using namespace ptt::config;
+    std::vector<uint8_t> storage(kPsramRingBufferBytes);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    ptt::SessionController ctrl;
+    ctrl.on_button_a_down(0, 80, ring);
+    std::vector<uint8_t> chunk(kDmaChunkBytes);
+    for (uint32_t i = 0; i < 6000; ++i) {
+        TEST_ASSERT_TRUE(ctrl.is_capturing());
+        chunk.assign(kDmaChunkBytes, static_cast<uint8_t>(i));
+        const size_t written = ring.write(chunk.data(), chunk.size());
+        TEST_ASSERT_EQUAL_UINT32(chunk.size(), written);
+        ctrl.on_audio_captured(written, (i + 1) * kDmaChunkMs);
+    }
+    TEST_ASSERT_FALSE(ctrl.is_capturing());
+    TEST_ASSERT_EQUAL_UINT32(120000, kMaxSessionDurationMs);
+    TEST_ASSERT_EQUAL_UINT32(3840000, kMaxSessionBytes);
+    TEST_ASSERT_EQUAL_UINT32(kMaxSessionBytes, ring.available());
+    TEST_ASSERT_EQUAL_UINT32(354304, ring.free_space());
+    ctrl.on_capture_stopped(120000);
+    ctrl.on_button_a_up(120001);
+
+    // Reconnect just inside the existing 10 s window. Check every 20 ms chunk.
+    constexpr uint32_t reconnect_ms = 129999;
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(reconnect_ms, ring).kind);
+    ctrl.on_bridge_event(make_hello_event(), reconnect_ms);
+    TEST_ASSERT_TRUE(ctrl.next_outbound(reconnect_ms, ring).is_start);
+    for (uint32_t i = 0; i < 3000; ++i) {
+        const auto frame = ctrl.next_outbound(reconnect_ms, ring);
+        TEST_ASSERT_EQUAL_UINT32(kWsFrameBytes, frame.binary.size());
+        for (size_t half = 0; half < 2; ++half) {
+            chunk.assign(kDmaChunkBytes, static_cast<uint8_t>(i * 2 + half));
+            TEST_ASSERT_EQUAL_UINT8_ARRAY(chunk.data(), frame.binary.data() + half * chunk.size(),
+                                          chunk.size());
+        }
+    }
+    const auto stop = ctrl.next_outbound(reconnect_ms, ring);
+    TEST_ASSERT_EQUAL_STRING(R"({"type":"stop","session_id":1})", stop.text.c_str());
+    TEST_ASSERT_EQUAL_UINT32(0, ring.available());
 }
 
 void test_disconnect_over_10s_after_stop_discards_buffered_session() {
@@ -397,7 +439,7 @@ void test_button_b_mid_session_cancels_discards_audio_sends_cancel_and_locks_btn
     TEST_ASSERT_EQUAL(ptt::ChirpKind::Start, ctrl.take_pending_chirp());
 }
 
-void test_chirp_triggers_for_stop_60s_cap_error_and_offline_cancel() {
+void test_chirp_triggers_for_stop_120s_cap_error_and_offline_cancel() {
     std::vector<uint8_t> storage(16384, 0);
     ptt::PcmRingBuffer ring(storage.data(), storage.size());
     ptt::SessionController ctrl;
@@ -421,32 +463,32 @@ void test_chirp_triggers_for_stop_60s_cap_error_and_offline_cancel() {
     ctrl.on_bridge_event(err, 300);
     TEST_ASSERT_EQUAL(ptt::ChirpKind::Error, ctrl.take_pending_chirp());
 
-    // 2. Reaching 60 s cap queues Error-Chirp; releasing BtnA afterwards does not queue Stop-Chirp
+    // 2. Reaching 120 s cap queues Error-Chirp; releasing BtnA afterwards does not queue Stop-Chirp
     ctrl.tick(2500, ring); // Clear error banner
     ctrl.on_button_a_down(3000, 80, ring);
     TEST_ASSERT_EQUAL(ptt::ChirpKind::Start, ctrl.take_pending_chirp());
     TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, ctrl.next_outbound(3000, ring).kind);
-    ctrl.tick(63000, ring);
+    ctrl.tick(123000, ring);
     TEST_ASSERT_EQUAL(ptt::ChirpKind::Error, ctrl.take_pending_chirp());
-    ctrl.on_button_a_up(63100);
+    ctrl.on_button_a_up(123100);
     TEST_ASSERT_EQUAL(ptt::ChirpKind::None, ctrl.take_pending_chirp());
 
     // 3. Offline cancel discards audio without sending start or cancel on reconnect
-    ctrl.on_bridge_disconnected(63200, ring);
+    ctrl.on_bridge_disconnected(123200, ring);
     TEST_ASSERT_EQUAL(ptt::ChirpKind::Error, ctrl.take_pending_chirp());
-    ctrl.tick(66000, ring); // Clear error banner -> Idle
+    ctrl.tick(126000, ring); // Clear error banner -> Idle
 
-    ctrl.on_button_a_down(67000, 80, ring);
+    ctrl.on_button_a_down(127000, 80, ring);
     TEST_ASSERT_TRUE(ctrl.is_capturing());
     TEST_ASSERT_EQUAL(ptt::ChirpKind::Start, ctrl.take_pending_chirp());
     std::vector<uint8_t> chunk(1280, 0xCC);
     ring.write(chunk.data(), chunk.size());
-    ctrl.on_button_b_down(67100, ring);
+    ctrl.on_button_b_down(127100, ring);
     TEST_ASSERT_EQUAL(ptt::ChirpKind::Cancel, ctrl.take_pending_chirp());
     TEST_ASSERT_EQUAL_UINT32(0, ring.available());
 
-    ctrl.on_bridge_event(make_hello_event(), 67200);
-    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(67200, ring).kind);
+    ctrl.on_bridge_event(make_hello_event(), 127200);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(127200, ring).kind);
 }
 
 void test_button_b_double_click_toggles_mute_while_idle_and_suppresses_chirps() {
@@ -489,50 +531,50 @@ void test_button_b_double_click_toggles_mute_while_idle_and_suppresses_chirps() 
     TEST_ASSERT_EQUAL(ptt::ChirpKind::Start, ctrl.take_pending_chirp());
 }
 
-void test_cancel_at_60s_cap_race_and_capture_start_failure_never_paste() {
+void test_cancel_at_120s_cap_race_and_capture_start_failure_never_paste() {
     std::vector<uint8_t> storage(16384, 0);
     ptt::PcmRingBuffer ring(storage.data(), storage.size());
     ptt::SessionController ctrl;
 
     ctrl.on_bridge_event(make_hello_event(), 0);
 
-    // 1. 60 s cap enters StoppingCapture; pressing BtnB before DMA drain still cancels (no stop!)
+    // 1. 120 s cap enters StoppingCapture; pressing BtnB before DMA drain still cancels (no stop!)
     ctrl.on_button_a_down(1000, 80, ring);
     (void)ctrl.take_pending_chirp();
     TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, ctrl.next_outbound(1000, ring).kind);
     std::vector<uint8_t> chunk(1280, 0x99);
     ring.write(chunk.data(), chunk.size());
 
-    ctrl.tick(61000, ring); // Enters StoppingCapture
+    ctrl.tick(121000, ring); // Enters StoppingCapture
     TEST_ASSERT_FALSE(ctrl.is_capturing());
     (void)ctrl.take_pending_chirp();
 
-    ctrl.on_button_b_down(61005, ring);
-    TEST_ASSERT_EQUAL(ptt::UiPhase::Cancelled, ctrl.ui_snapshot(61005).phase);
+    ctrl.on_button_b_down(121005, ring);
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Cancelled, ctrl.ui_snapshot(121005).phase);
     TEST_ASSERT_EQUAL(ptt::ChirpKind::Cancel, ctrl.take_pending_chirp());
     TEST_ASSERT_EQUAL_UINT32(0, ring.available());
 
-    const auto cancel_action = ctrl.next_outbound(61005, ring);
+    const auto cancel_action = ctrl.next_outbound(121005, ring);
     TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, cancel_action.kind);
     TEST_ASSERT_EQUAL_STRING("{\"type\":\"cancel\",\"session_id\":1}", cancel_action.text.c_str());
 
     // Releasing BtnA afterwards must NOT send stop
-    ctrl.on_button_a_up(61050);
-    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(61050, ring).kind);
+    ctrl.on_button_a_up(121050);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(121050, ring).kind);
 
     // 2. Hardware capture start failure exits Capturing, triggers Error-Chirp, and locks BtnA
-    ctrl.tick(64000, ring);
-    ctrl.on_button_a_down(65000, 80, ring);
+    ctrl.tick(124000, ring);
+    ctrl.on_button_a_down(125000, 80, ring);
     (void)ctrl.take_pending_chirp();
-    ctrl.on_capture_start_failed(65010, ring);
+    ctrl.on_capture_start_failed(125010, ring);
     TEST_ASSERT_FALSE(ctrl.is_capturing());
-    TEST_ASSERT_EQUAL(ptt::UiPhase::Error, ctrl.ui_snapshot(65010).phase);
+    TEST_ASSERT_EQUAL(ptt::UiPhase::Error, ctrl.ui_snapshot(125010).phase);
     TEST_ASSERT_EQUAL(ptt::ChirpKind::Error, ctrl.take_pending_chirp());
-    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(65010, ring).kind);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(125010, ring).kind);
 
-    ctrl.on_button_a_down(65050, 80, ring);
+    ctrl.on_button_a_down(125050, 80, ring);
     TEST_ASSERT_FALSE(ctrl.is_capturing());
-    ctrl.on_button_a_up(65100);
+    ctrl.on_button_a_up(125100);
 }
 
 void test_button_b_single_click_sends_enter_when_awake_and_guards_sleep_and_cancel() {
@@ -603,16 +645,17 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_online_dictation_session_streams_start_pcm_stop_and_shows_result);
     RUN_TEST(test_offline_buffering_flushes_in_burst_when_hello_arrives_without_clipping);
-    RUN_TEST(test_reaching_60s_cap_auto_stops_and_waits_for_capture_drain_and_release);
+    RUN_TEST(test_reaching_120s_cap_auto_stops_and_waits_for_capture_drain_and_release);
+    RUN_TEST(test_two_minutes_offline_flush_in_order_on_reconnect);
     RUN_TEST(test_disconnect_over_10s_after_stop_discards_buffered_session);
     RUN_TEST(test_connected_session_is_not_aborted_by_10s_offline_drop_timer);
     RUN_TEST(test_failed_start_send_preserves_buffered_audio_for_reconnect);
     RUN_TEST(test_quiescent_only_when_idle_without_queued_work_even_if_bridge_absent);
     RUN_TEST(test_bridge_empty_and_mid_session_disconnect_surface_clean_states);
     RUN_TEST(test_button_b_mid_session_cancels_discards_audio_sends_cancel_and_locks_btn_a);
-    RUN_TEST(test_chirp_triggers_for_stop_60s_cap_error_and_offline_cancel);
+    RUN_TEST(test_chirp_triggers_for_stop_120s_cap_error_and_offline_cancel);
     RUN_TEST(test_button_b_double_click_toggles_mute_while_idle_and_suppresses_chirps);
-    RUN_TEST(test_cancel_at_60s_cap_race_and_capture_start_failure_never_paste);
+    RUN_TEST(test_cancel_at_120s_cap_race_and_capture_start_failure_never_paste);
     RUN_TEST(test_button_b_single_click_sends_enter_when_awake_and_guards_sleep_and_cancel);
     return UNITY_END();
 }

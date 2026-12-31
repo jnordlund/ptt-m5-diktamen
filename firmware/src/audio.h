@@ -12,7 +12,7 @@
 
 namespace ptt {
 
-// Manages the 4 MB PSRAM ring buffer, strict ES8311 half-duplex switching,
+// Manages the 4 MiB PSRAM ring buffer, strict ES8311 half-duplex switching,
 // battery-safe Chirps, and M5.Mic DMA capture on Core 1.
 class HandsetAudio {
 public:

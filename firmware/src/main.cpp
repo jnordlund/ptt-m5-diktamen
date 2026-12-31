@@ -441,14 +441,14 @@ void loop() {
 
     PTT_PROF(mark(ptt::diag::LoopSection::Buttons));
 
-    // 6. Advance timers (60 s cap, 10 s post-stop timeout, banner expiry) & check capture state.
+    // 6. Advance timers (120 s cap, 10 s post-stop timeout, banner expiry) & check capture state.
     bool controller_capturing = false;
     if (ptt::MutexGuard lock(g_state_mutex); lock) {
         g_controller->tick(now_ms, *g_audio->ring_buffer());
         controller_capturing = g_controller->is_capturing();
     }
 
-    // Stop DMA if SessionController ended capture automatically (60 s cap or disconnect),
+    // Stop DMA if SessionController ended capture automatically (120 s cap or disconnect),
     // then notify controller so the final DMA tail flushes before stop is emitted.
     if (g_audio->is_capturing() && !controller_capturing) {
         g_audio->stop_capture();

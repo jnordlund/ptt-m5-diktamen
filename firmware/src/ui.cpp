@@ -321,19 +321,20 @@ void HandsetUi::draw_on_air_body(const UiFrame& frame, float smooth_vu) {
     canvas_.setTextColor(TFT_WHITE, kColorOnAirBg);
     canvas_.drawString("ON AIR", 38, 49);
 
-    // Elapsed timer: "00:04 / 60s" (formats 60 s cleanly as "01:00 / 60s")
+    // Show elapsed time and the configured limit, e.g. "01:04 / 120s".
     const uint32_t elapsed_sec =
-        std::min<uint32_t>(frame.session.elapsed_ms / 1000U, config::kMaxSessionDurationMs / 1000U);
+        std::min<uint32_t>(frame.session.elapsed_ms / 1000U, config::kMaxSessionSeconds);
     char timer_buf[24];
-    std::snprintf(timer_buf, sizeof(timer_buf), "%02u:%02u / 60s",
+    std::snprintf(timer_buf, sizeof(timer_buf), "%02u:%02u / %us",
                   static_cast<unsigned>(elapsed_sec / 60U),
-                  static_cast<unsigned>(elapsed_sec % 60U));
+                  static_cast<unsigned>(elapsed_sec % 60U),
+                  static_cast<unsigned>(config::kMaxSessionSeconds));
     canvas_.setFont(&fonts::DejaVu18);
     canvas_.setTextDatum(textdatum_t::middle_center);
     canvas_.setTextColor(TFT_WHITE, kColorOnAirBg);
     canvas_.drawString(timer_buf, kScreenWidth / 2, 86);
 
-    // Thin 60 s session cap progress bar
+    // Thin session cap progress bar
     const int prog_x = 12;
     const int prog_y = 104;
     const int prog_w = kScreenWidth - 24;
