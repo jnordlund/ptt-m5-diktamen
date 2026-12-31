@@ -12,7 +12,7 @@ Build a dedicated wireless "walkie-talkie" for Swedish voice dictation (includin
 The user holds `BtnA` on the **Handset** and speaks. The audio is recorded immediately into the device's PSRAM and streamed over Wi-Fi/WebSocket to the **Bridge**. The Bridge transcribes the speech in RAM with the local GGUF model `pianissimo-sv-Q8_0.gguf` on Apple Metal, pastes the text at the cursor without destroying the user's clipboard, and sends the transcript back as a visual receipt on the **Handset** screen.
 
 ### Design principles
-- **Zero-Loss Start:** Recording into the **Handset**'s `4 MB` PSRAM ring buffer starts within <50 ms of the button press. The first syllable is never lost, even while Wi-Fi/WebSocket reconnects.
+- **Zero-Loss Start:** Recording into the **Handset**'s `4 MiB` PSRAM ring buffer starts within <50 ms of the button press. The first syllable is never lost, even while Wi-Fi/WebSocket reconnects.
 - **Ultra-low latency:** No detour through virtual audio devices. Buffered audio is flushed in a burst over TCP (`TCP_NODELAY`) and transcribed in RAM via `transcribe.cpp` on Apple M5 Metal (~18 ms verified on a warm 0.5 s run).
 - **Zero-Config Discovery:** Automatic LAN discovery via Bonjour/mDNS (`_m5ptt._tcp.local.`), with an optional fallback IP in `secrets.h`.
 - **Clear physical feedback:** Short walkie-talkie **Chirps**, a live VU meter, a word-wrapped Swedish text receipt (`åäö`) and a cancel function.
@@ -56,8 +56,8 @@ sequenceDiagram
     U->>H: Holds BtnA
     H->>H: Start Chirp (35 ms, 880 Hz) -> Speaker.end() -> Mic.begin() (16 kHz)
     H->>B: WS Connect (Authorization: Bearer <token>) + {"type":"start"}
-    loop While BtnA is held (max 60 s)
-        H->>B: Binary PCM frames (40 ms = 1280 B, burst from 4 MB PSRAM)
+    loop While BtnA is held (max 120 s)
+        H->>B: Binary PCM frames (40 ms = 1280 B, burst from 4 MiB PSRAM)
         H->>H: Draws red "ON AIR", timer & live VU meter (~30 FPS)
     end
     U->>H: Releases BtnA
@@ -84,8 +84,8 @@ sequenceDiagram
 - **Keepalive:** WebSocket Ping/Pong every `45 s` (`3 s` timeout, 2 misses → reconnect). Every ping wakes the radio from Modem Sleep, so the interval is kept sparse.
 - **Light sleep (battery only):** The firmware is built with `CONFIG_PM_ENABLE` + `CONFIG_FREERTOS_USE_TICKLESS_IDLE` (pioarduino `custom_sdkconfig`). The PM locks are released when the screen is off, no audio is active, no session is running and there is no USB-C voltage (M5PM1 VBUS < 4 V). The CPU then scales down to 40 MHz and the chip auto light-sleeps between Wi-Fi beacons. Any VBUS (computer or charger) keeps the chip awake, so USB Serial/JTAG can always flash and log. Measured: ~54 % of battery time in light sleep (~7,400 sleep periods in ~200 s), with dictation from sleep unchanged.
 - **Deep sleep (battery only):** After `20 min` without a button press, under the same idle rules as light sleep (screen off, no audio, quiescent session, no VBUS), the Handset saves the last AP (index into `secrets.h`, channel, BSSID) and the last **Bridge** address to RTC memory, turns Wi-Fi off, holds the backlight pin low and enters deep sleep. Only BtnA/BtnB (GPIO11/12, ext1 any-low) can wake it; the timer wakeup that auto light sleep leaves armed is cleared first. A press boots the Handset (~0.4 s), rejoins the AP directly (measured `1.25–1.4 s`) and reconnects to the Bridge without mDNS: Ready about `2 s` after the press. The press that wakes the Handset only wakes it (a BtnB wake never sends Enter); the next BtnA press records. The PM1 5 V boost (Grove/HAT port) and the IMU are left off at boot, and the ES8311 codec is fully powered down after every Chirp. Just before deep sleep the Handset also switches off the PM1's L3B rail (PM1 GPIO2: LCD panel and backlight, ES8311 codec/mic, speaker amp) and enables the PM1's own I2C idle sleep (I2C_CFG `0x09` = 1 s). M5GFX turns both back on at the next boot; wake-up time is unchanged.
-- **PSRAM buffer & burst catch-up:** A `4 MB` circular ring buffer in PSRAM (~128 s capacity). If the **Handset** starts recording while the WebSocket reconnects, Core 1 buffers from millisecond 0. When `hello` arrives, Core 0 sends `start` and flushes the buffered `40 ms` frames in a tight burst.
-- **Maximum length per Dictation Session:** `60 s` (`1.92 MB`, enforced in both the **Handset** and the **Bridge**). At the cap the **Handset** automatically sends `stop` + a double **Chirp**.
+- **PSRAM buffer & burst catch-up:** A `4 MiB` circular ring buffer in PSRAM (~131 s capacity). If the **Handset** starts recording while the WebSocket reconnects, Core 1 buffers from millisecond 0. When `hello` arrives, Core 0 sends `start` and flushes the buffered `40 ms` frames in a tight burst.
+- **Maximum length per Dictation Session:** The **Handset** stops at `120 s`, sends `stop` and plays a double **Chirp**. At 32,000 bytes/s, a full session uses 3,840,000 bytes and leaves 354,304 bytes (346 KiB) free in the 4 MiB buffer. The **Bridge** defaults to `max_duration_s = 120` and discards PCM beyond the configured limit. An explicit value in `config.toml` takes precedence.
 - **Timeout after `stop`:** If the **Bridge** cannot be reached within `10 s` after the button is released, the session is dropped locally with `"No connection"` (so old speech is never pasted into the wrong window much later).
 
 ### JSON messages (text frames)
@@ -118,7 +118,7 @@ sequenceDiagram
 - **Fixed top bar (~24 px):** Connection dot (green = ready, yellow = connecting, red = offline), mute icon (when muted), battery percentage (red `< 15 %`) + charging icon on USB-C.
 - **5 main modes:**
   1. **Idle:** `READY` / `CONNECTING...`. After any activity (a press, a wake, the end of a session) the backlight stays at full brightness for `5 s`, is then dimmed (brightness `25` of `255`, full is `160`) until `30 s` and then turns off (also on USB-C).
-  2. **ON AIR:** Red frame + `ON AIR`, timer (`00:04 / 60s`), live **VU meter** (~30 FPS) + a yellow `BUFFERING` badge while Wi-Fi reconnects.
+  2. **ON AIR:** Red frame + `ON AIR`, timer (`00:04 / 120s`), live **VU meter** (~30 FPS) + a yellow `BUFFERING` badge while Wi-Fi reconnects.
   3. **Transcribing:** `"Transcribing..."`.
   4. **Result:** Green check + `latency_ms` + word-wrapped Swedish text (`M5GFX` UTF-8 font with `åäö`, cut with `...` after ~5–6 lines) for `4 s`.
   5. **Empty / Cancelled / Error:** `"Silence"`, `"Cancelled"`, `"No connection"` or an error code for `1.5–2 s`.
@@ -128,7 +128,7 @@ sequenceDiagram
   - **Start Chirp:** `35 ms` @ `880 Hz` → `Speaker.end()` → `Mic.begin()` (<50 ms total switch).
   - **Stop Chirp:** `30 ms` @ `660 Hz` right after `Mic.end()`.
   - **Cancel Chirp:** Falling two-tone (`660 Hz` `35 ms` → `440 Hz` `45 ms`).
-  - **Error / 60 s cap:** Double beep @ `520 Hz`.
+  - **Error / 120 s cap:** Double beep @ `520 Hz`.
 - **Buttons:**
   - **Hold `BtnA`:** Push-to-talk (**Dictation Session**).
   - **Press `BtnB` *while* recording:** **Cancel (`cancel`)**: discards the buffer, sends `cancel`, plays the Cancel **Chirp**, shows `"Cancelled"` and ignores `BtnA` until it is released.
@@ -213,7 +213,7 @@ ptt-m5-diktamen/
     │   └── secrets.example.h # Template for the Wi-Fi list, token & fallback IP
     └── src/
         ├── main.cpp         # State machine, BtnA/BtnB & FreeRTOS tasks
-        ├── audio.cpp        # ES8311 half-duplex, Chirps & 4 MB PSRAM ring buffer
+        ├── audio.cpp        # ES8311 half-duplex, Chirps & 4 MiB PSRAM ring buffer
         ├── net.cpp          # Core 0: Wi-Fi, mDNS, WebSocket & burst flush
         └── ui.cpp           # 135x240 portrait UI: top bar, ON AIR, VU, åäö preview
 ```

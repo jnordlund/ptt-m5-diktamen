@@ -10,7 +10,7 @@ fn parses_minimal_config_with_spec_defaults() {
     assert_eq!(cfg.language, "sv");
     assert_eq!(cfg.min_duration_ms, 250);
     assert!((cfg.min_rms - 0.04).abs() < f32::EPSILON);
-    assert_eq!(cfg.max_duration_s, 60);
+    assert_eq!(cfg.max_duration_s, 120);
     assert_eq!(cfg.restore_delay_ms, 150);
     assert!(!cfg.trailing_space);
     assert!(
@@ -97,4 +97,10 @@ fn rejects_unknown_input_gain() {
         Config::from_toml_str("auth_token = \"tok\"\ninput_gain = \"+99db\""),
         Err(ConfigError::Parse(_))
     ));
+}
+
+#[test]
+fn explicit_one_minute_limit_is_preserved() {
+    let cfg = Config::from_toml_str("auth_token = 'test'\nmax_duration_s = 60").unwrap();
+    assert_eq!(cfg.max_duration_s, 60);
 }

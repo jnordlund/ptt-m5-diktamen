@@ -15,7 +15,7 @@ min_rms = 0.04             # Silence Gate: measured on the unamplified clip
 # Input Gain, applied after the Silence Gate:
 # "off", "+6db", "+12db", "+18db", or "auto" (normalize peak to -1 dBFS, max +24 dB)
 input_gain = "off"
-max_duration_s = 60
+max_duration_s = 120
 
 restore_delay_ms = 150
 trailing_space = false

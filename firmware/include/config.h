@@ -21,11 +21,14 @@ inline constexpr size_t kWsFrameSamples = (kSampleRateHz * kWsFrameMs) / 1000;  
 inline constexpr size_t kWsFrameBytes = kWsFrameSamples * kBytesPerSample;       // 1280 bytes
 
 // PSRAM ring buffer & Dictation Session limits
-inline constexpr size_t kPsramRingBufferBytes = 4U * 1024U * 1024U; // 4 MB (~128 s at 16 kHz)
-inline constexpr uint32_t kMaxSessionDurationMs = 60000;            // 60 s hard cap
-inline constexpr size_t kMaxSessionBytes =
-    (kBytesPerSecond * kMaxSessionDurationMs) / 1000;               // 1,920,000 bytes
+inline constexpr size_t kPsramRingBufferBytes = 4U * 1024U * 1024U; // 4 MiB (~131 s at 16 kHz)
+inline constexpr uint32_t kMaxSessionSeconds = 120;
+inline constexpr uint32_t kMaxSessionDurationMs = kMaxSessionSeconds * 1000U;
+inline constexpr size_t kMaxSessionBytes = kBytesPerSecond * kMaxSessionSeconds; // 3,840,000 bytes
 inline constexpr uint32_t kPostStopTimeoutMs = 10000;               // 10 s drop timeout after stop
+
+static_assert(kMaxSessionBytes + 2 * kDmaChunkBytes <= kPsramRingBufferBytes,
+              "PSRAM must retain the whole session and both in-flight DMA buffers");
 
 // Bridge discovery & WebSocket keepalive
 inline constexpr const char* kMdnsServiceName = "m5ptt";

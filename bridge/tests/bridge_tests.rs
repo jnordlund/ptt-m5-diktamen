@@ -446,6 +446,29 @@ async fn filters_too_short_silent_blank_cancelled_and_preserves_session_on_stale
 }
 
 #[tokio::test]
+async fn default_limit_keeps_two_minutes_and_discards_an_extra_frame() {
+    let (fake, seen) = FakeTranscriber::new("fake", "Klar.");
+    let peaks = Arc::clone(&fake.received_peaks);
+    let (paster, _) = FakePaster::new();
+    let bridge = Bridge::bind(test_config(), Arc::new(fake), Arc::new(paster))
+        .await
+        .unwrap();
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+    let (mut ws, _) = connect_handset(addr).await;
+    let samples = 120 * 16_000;
+    let mut pcm = synth_sine_pcm_i16(samples, 8_000);
+    assert_eq!(pcm.len(), 3_840_000);
+    pcm.extend_from_slice(&[0x7f; 1280]); // one extra 40 ms WebSocket frame
+    stream_dictation_session(&mut ws, 1, &pcm).await;
+    assert_eq!(recv_json(&mut ws).await["type"], "result");
+    assert_eq!(*seen.lock().unwrap(), vec![samples]);
+    // The nearly full-scale marker must not displace any of the original audio.
+    assert!(peaks.lock().unwrap()[0] < 0.5);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn enforces_max_duration_cap_serializes_sessions_and_replies_to_idle_ping() {
     let mut cfg = test_config();
     cfg.max_duration_s = 1;
@@ -961,7 +984,10 @@ async fn drops_a_handset_that_goes_silent_but_keeps_one_that_pings() {
     }
     let mut disconnected_early = false;
     while let Ok(event) = events_rx.try_recv() {
-        if matches!(event, ptt_bridge::status::BridgeEvent::HandsetDisconnected { .. }) {
+        if matches!(
+            event,
+            ptt_bridge::status::BridgeEvent::HandsetDisconnected { .. }
+        ) {
             disconnected_early = true;
         }
     }

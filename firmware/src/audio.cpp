@@ -106,7 +106,7 @@ bool HandsetAudio::begin() {
     psram_storage_ = static_cast<uint8_t*>(
         heap_caps_malloc(config::kPsramRingBufferBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (psram_storage_ == nullptr) {
-        Serial.println("[audio] Failed to allocate 4 MB PSRAM ring buffer");
+        Serial.println("[audio] Failed to allocate 4 MiB PSRAM ring buffer");
         return false;
     }
     ring_ = std::make_unique<PcmRingBuffer>(psram_storage_, config::kPsramRingBufferBytes);
@@ -121,7 +121,7 @@ bool HandsetAudio::begin() {
     }
     arbiter_.ensure_idle();
 
-    Serial.printf("[audio] Ready (4 MB PSRAM @ %p, %u Hz mono, half-duplex core %u, vol %u/%u)\n",
+    Serial.printf("[audio] Ready (4 MiB PSRAM @ %p, %u Hz mono, half-duplex core %u, vol %u/%u)\n",
                   static_cast<void*>(psram_storage_),
                   static_cast<unsigned>(config::kSampleRateHz),
                   static_cast<unsigned>(kAudioCore),
