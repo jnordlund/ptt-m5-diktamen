@@ -14,6 +14,8 @@ pub enum HandsetMessage {
     },
     Stop {
         session_id: u64,
+        #[serde(default)]
+        boot_id: Option<u64>,
     },
     Cancel {
         session_id: u64,
@@ -45,6 +47,7 @@ pub enum ErrorCode {
 pub enum BridgeMessage {
     Hello {
         v: u8,
+        bridge_id: u64,
         model: String,
         ready: bool,
     },

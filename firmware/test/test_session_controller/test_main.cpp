@@ -235,10 +235,11 @@ void test_two_minutes_offline_flush_in_order_on_reconnect() {
     }
     const auto stop = ctrl.next_outbound(reconnect_ms, ring);
     TEST_ASSERT_EQUAL_STRING(R"({"type":"stop","session_id":1})", stop.text.c_str());
-    TEST_ASSERT_EQUAL_UINT32(0, ring.available());
+    // Keep the PCM available until the Bridge confirms delivery.
+    TEST_ASSERT_EQUAL_UINT32(kMaxSessionBytes, ring.available());
 }
 
-void test_disconnect_over_10s_after_stop_discards_buffered_session() {
+void test_disconnect_over_10s_requires_confirmation_without_losing_audio() {
     std::vector<uint8_t> storage(16384, 0);
     ptt::PcmRingBuffer ring(storage.data(), storage.size());
     ptt::SessionController ctrl;
@@ -255,16 +256,146 @@ void test_disconnect_over_10s_after_stop_discards_buffered_session() {
     TEST_ASSERT_EQUAL(ptt::UiPhase::Transcribing, ctrl.ui_snapshot(11999).phase);
     TEST_ASSERT_EQUAL_UINT32(1280, ring.available());
 
-    // At t=12000 (10 s after stop) -> session discarded, buffer cleared, error displayed
+    // At ten seconds automatic delivery expires. Pressing A offline cannot overwrite the recording.
     ctrl.tick(12000, ring);
-    TEST_ASSERT_EQUAL_UINT32(0, ring.available());
-    const auto err_snap = ctrl.ui_snapshot(12000);
-    TEST_ASSERT_EQUAL(ptt::UiPhase::Error, err_snap.phase);
-    TEST_ASSERT_EQUAL_STRING("No connection", err_snap.text.c_str());
-
-    // Later reconnect must NOT flush stale audio
+    TEST_ASSERT_EQUAL_UINT32(1280, ring.available());
+    TEST_ASSERT_FALSE(ctrl.is_quiescent());
+    ctrl.on_button_a_down(13000, 70, ring);
+    ctrl.on_button_a_up(13100);
     ctrl.on_bridge_event(make_hello_event(), 15000);
     TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(15000, ring).kind);
+    ctrl.on_button_a_down(15100, 70, ring);
+    TEST_ASSERT_FALSE(ctrl.is_capturing());
+    ctrl.on_button_a_up(15200);
+    TEST_ASSERT_TRUE(ctrl.next_outbound(15200, ring).is_start);
+    const auto replay = ctrl.next_outbound(15200, ring);
+    TEST_ASSERT_EQUAL_UINT32(chunk.size(), replay.binary.size());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(chunk.data(), replay.binary.data(), chunk.size());
+    TEST_ASSERT_EQUAL_STRING("{\"type\":\"stop\",\"session_id\":1}",
+                             ctrl.next_outbound(15200, ring).text.c_str());
+}
+
+void test_lost_stop_reply_retries_only_with_the_same_bridge_worker() {
+    std::vector<uint8_t> storage(4096);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    ptt::SessionConfig cfg;
+    cfg.boot_id = 123;
+    ptt::SessionController ctrl(cfg);
+    auto hello = ptt::parse_bridge_message(
+        R"({"type":"hello","ready":true,"v":1,"bridge_id":18446744073709551614})");
+    TEST_ASSERT_TRUE(hello.has_value());
+    TEST_ASSERT_TRUE(hello->bridge_id.has_value());
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX - 1, *hello->bridge_id);
+    ctrl.on_bridge_event(*hello, 100);
+    ctrl.on_button_a_down(100, 80, ring);
+    std::vector<uint8_t> chunk(640, 0x73);
+    ring.write(chunk.data(), chunk.size());
+    ctrl.on_button_a_up(200);
+    for (uint32_t now : {200U, 500U}) {
+        ctrl.on_bridge_event(*hello, now);
+        TEST_ASSERT_TRUE(ctrl.next_outbound(now, ring).is_start);
+        const auto pcm = ctrl.next_outbound(now, ring);
+        TEST_ASSERT_TRUE(pcm.binary == chunk);
+        const auto stop = ctrl.next_outbound(now, ring);
+        TEST_ASSERT_EQUAL_STRING(R"({"type":"stop","session_id":1,"boot_id":123})",
+                                 stop.text.c_str());
+        ctrl.on_button_a_down(now + 1, 80, ring);
+        TEST_ASSERT_FALSE(ctrl.is_capturing());
+        ctrl.on_button_a_up(now + 2);
+        ctrl.on_bridge_disconnected(now + 3, ring);
+        ctrl.on_bridge_disconnected(now + 4, ring);
+    }
+
+    hello->bridge_id = 999;
+    ctrl.on_bridge_event(*hello, 900);
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(900, ring).kind);
+    TEST_ASSERT_EQUAL_STRING("Check Mac first", ctrl.ui_snapshot(900).text.c_str());
+    ctrl.on_button_b_down(1000, ring);
+    TEST_ASSERT_FALSE(ctrl.on_button_b_single_click(true));
+    TEST_ASSERT_EQUAL_UINT32(0, ring.available());
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(1100, ring).kind);
+    ctrl.on_button_a_down(1200, 80, ring);
+    TEST_ASSERT_TRUE(ctrl.is_capturing());
+    TEST_ASSERT_EQUAL_UINT64(2, ctrl.active_session_id());
+}
+
+void test_legacy_bridge_requires_confirmation_and_never_replays_enter() {
+    std::vector<uint8_t> storage(4096);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    ptt::SessionController ctrl;
+    ctrl.on_bridge_event(make_hello_event(), 0);
+    ctrl.on_button_a_down(100, 80, ring);
+    std::vector<uint8_t> chunk(1280, 0x42);
+    ctrl.on_audio_captured(ring.write(chunk.data(), chunk.size()), 140);
+    ctrl.on_button_a_up(200);
+    TEST_ASSERT_TRUE(ctrl.next_outbound(200, ring).is_start);
+    TEST_ASSERT_TRUE(ctrl.next_outbound(200, ring).binary == chunk);
+    TEST_ASSERT_EQUAL_STRING(R"({"type":"stop","session_id":1})",
+                             ctrl.next_outbound(200, ring).text.c_str());
+    TEST_ASSERT_TRUE(ctrl.on_button_b_single_click(true));
+
+    ctrl.on_bridge_disconnected(210, ring);
+    ctrl.on_bridge_event(make_hello_event(), 300);
+    TEST_ASSERT_TRUE(ctrl.is_buffered());
+    TEST_ASSERT_EQUAL_STRING("Check Mac first", ctrl.ui_snapshot(300).text.c_str());
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(300, ring).kind);
+
+    ctrl.on_button_a_down(400, 80, ring);
+    ctrl.on_button_a_up(410);
+    TEST_ASSERT_TRUE(ctrl.next_outbound(410, ring).is_start);
+    TEST_ASSERT_TRUE(ctrl.next_outbound(410, ring).binary == chunk);
+    TEST_ASSERT_EQUAL_STRING(R"({"type":"stop","session_id":1})",
+                             ctrl.next_outbound(410, ring).text.c_str());
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::None, ctrl.next_outbound(410, ring).kind);
+}
+
+void test_full_length_replay_wraps_in_psram_and_preserves_every_frame() {
+    TEST_ASSERT_EQUAL_UINT32(120000, ptt::config::kMaxSessionDurationMs);
+    TEST_ASSERT_EQUAL_UINT32(3840000, ptt::config::kMaxSessionBytes);
+    std::vector<uint8_t> storage(ptt::config::kPsramRingBufferBytes);
+    ptt::PcmRingBuffer ring(storage.data(), storage.size());
+    // Start just before the end of the ring so the first frame itself wraps.
+    std::vector<uint8_t> chunk(640);
+    while (ring.free_space() > chunk.size()) {
+        ring.write(chunk.data(), chunk.size());
+    }
+    ring.discard();
+    ptt::SessionController ctrl;
+    ctrl.on_bridge_event(make_hello_event(), 0);
+    ctrl.on_button_a_down(0, 80, ring);
+    TEST_ASSERT_TRUE(ctrl.next_outbound(0, ring).is_start);
+    for (uint32_t i = 0; i < 6000; ++i) {
+        TEST_ASSERT_TRUE(ctrl.is_capturing());
+        chunk.assign(640, static_cast<uint8_t>(i));
+        const auto written = ring.write(chunk.data(), chunk.size());
+        TEST_ASSERT_EQUAL_UINT32(chunk.size(), written);
+        ctrl.on_audio_captured(written, (i + 1) * 20);
+        if (i == 5249) ctrl.on_bridge_disconnected(105000, ring);
+        (void)ctrl.next_outbound((i + 1) * 20, ring);
+    }
+    TEST_ASSERT_FALSE(ctrl.is_capturing());
+    TEST_ASSERT_EQUAL_UINT32(354304, ring.free_space());
+    ctrl.on_capture_stopped(120000);
+    ctrl.on_button_a_up(120001);
+    ctrl.on_bridge_event(make_hello_event(), 121000);
+    TEST_ASSERT_TRUE(ctrl.next_outbound(121000, ring).is_start);
+    for (uint32_t i = 0; i < 3000; ++i) {
+        const auto frame = ctrl.next_outbound(121000, ring);
+        TEST_ASSERT_EQUAL_UINT32(1280, frame.binary.size());
+        for (size_t half = 0; half < 2; ++half) {
+            chunk.assign(640, static_cast<uint8_t>(i * 2 + half));
+            TEST_ASSERT_EQUAL_UINT8_ARRAY(chunk.data(), frame.binary.data() + half * 640, 640);
+        }
+    }
+    TEST_ASSERT_EQUAL_STRING(R"({"type":"stop","session_id":1})",
+                             ctrl.next_outbound(122000, ring).text.c_str());
+    TEST_ASSERT_EQUAL_UINT32(3840000, ring.available());
+    ptt::BridgeEvent result{};
+    result.type = ptt::BridgeEventType::Result;
+    result.session_id = 1;
+    ctrl.on_bridge_event(result, 123000);
+    ctrl.tick(123000, ring);
+    TEST_ASSERT_EQUAL_UINT32(0, ring.available());
 }
 
 void test_connected_session_is_not_aborted_by_10s_offline_drop_timer() {
@@ -306,7 +437,6 @@ void test_failed_start_send_preserves_buffered_audio_for_reconnect() {
     TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, start1.kind);
     TEST_ASSERT_TRUE(start1.is_start);
 
-    ctrl.on_start_send_failed();
     ctrl.on_bridge_disconnected(120, ring);
 
     // Capture continues without losing buffered audio
@@ -376,16 +506,31 @@ void test_bridge_empty_and_mid_session_disconnect_surface_clean_states() {
     TEST_ASSERT_EQUAL(ptt::UiPhase::Empty, ctrl.ui_snapshot(250).phase);
     TEST_ASSERT_EQUAL_STRING("Silence", ctrl.ui_snapshot(250).text.c_str());
 
-    // Session 2 disconnects mid-stream after start was sent -> aborts cleanly
+    // Session 2 loses the socket after one frame, then again while draining.
     ctrl.on_button_a_down(500, 80, ring);
-    TEST_ASSERT_EQUAL(ptt::OutboundKind::Text, ctrl.next_outbound(500, ring).kind);
+    TEST_ASSERT_TRUE(ctrl.next_outbound(500, ring).is_start);
     std::vector<uint8_t> chunk(1280, 0x33);
     ring.write(chunk.data(), chunk.size());
+    TEST_ASSERT_EQUAL(ptt::OutboundKind::Binary, ctrl.next_outbound(550, ring).kind);
     ctrl.on_bridge_disconnected(600, ring);
-    TEST_ASSERT_FALSE(ctrl.is_capturing());
-    TEST_ASSERT_EQUAL_UINT32(0, ring.available());
-    TEST_ASSERT_EQUAL(ptt::UiPhase::Error, ctrl.ui_snapshot(600).phase);
-    TEST_ASSERT_EQUAL_STRING("No connection", ctrl.ui_snapshot(600).text.c_str());
+    TEST_ASSERT_TRUE(ctrl.is_capturing());
+    TEST_ASSERT_TRUE(ctrl.ui_snapshot(600).buffering);
+    std::vector<uint8_t> tail(640, 0x44);
+    ring.write(tail.data(), tail.size());
+    ctrl.on_button_a_up(700);
+    for (uint32_t now : {800U, 10699U}) {
+        ctrl.on_bridge_event(make_hello_event(), now);
+        TEST_ASSERT_TRUE(ctrl.next_outbound(now, ring).is_start);
+        const auto first = ctrl.next_outbound(now, ring);
+        TEST_ASSERT_EQUAL_UINT32(chunk.size(), first.binary.size());
+        TEST_ASSERT_EQUAL_UINT8_ARRAY(chunk.data(), first.binary.data(), chunk.size());
+        const auto last = ctrl.next_outbound(now, ring);
+        TEST_ASSERT_EQUAL_UINT32(tail.size(), last.binary.size());
+        TEST_ASSERT_EQUAL_UINT8_ARRAY(tail.data(), last.binary.data(), tail.size());
+        if (now == 800) ctrl.on_bridge_disconnected(now, ring);
+    }
+    TEST_ASSERT_EQUAL_STRING("{\"type\":\"stop\",\"session_id\":2}",
+                             ctrl.next_outbound(10699, ring).text.c_str());
 }
 
 void test_button_b_mid_session_cancels_discards_audio_sends_cancel_and_locks_btn_a() {
@@ -474,9 +619,11 @@ void test_chirp_triggers_for_stop_120s_cap_error_and_offline_cancel() {
     TEST_ASSERT_EQUAL(ptt::ChirpKind::None, ctrl.take_pending_chirp());
 
     // 3. Offline cancel discards audio without sending start or cancel on reconnect
+    ctrl.on_capture_stopped(123110);
     ctrl.on_bridge_disconnected(123200, ring);
-    TEST_ASSERT_EQUAL(ptt::ChirpKind::Error, ctrl.take_pending_chirp());
-    ctrl.tick(126000, ring); // Clear error banner -> Idle
+    ctrl.on_button_b_down(123300, ring);
+    TEST_ASSERT_EQUAL(ptt::ChirpKind::Cancel, ctrl.take_pending_chirp());
+    ctrl.tick(126000, ring); // Clear cancellation banner -> Idle
 
     ctrl.on_button_a_down(127000, 80, ring);
     TEST_ASSERT_TRUE(ctrl.is_capturing());
@@ -647,7 +794,10 @@ int main() {
     RUN_TEST(test_offline_buffering_flushes_in_burst_when_hello_arrives_without_clipping);
     RUN_TEST(test_reaching_120s_cap_auto_stops_and_waits_for_capture_drain_and_release);
     RUN_TEST(test_two_minutes_offline_flush_in_order_on_reconnect);
-    RUN_TEST(test_disconnect_over_10s_after_stop_discards_buffered_session);
+    RUN_TEST(test_disconnect_over_10s_requires_confirmation_without_losing_audio);
+    RUN_TEST(test_legacy_bridge_requires_confirmation_and_never_replays_enter);
+    RUN_TEST(test_full_length_replay_wraps_in_psram_and_preserves_every_frame);
+    RUN_TEST(test_lost_stop_reply_retries_only_with_the_same_bridge_worker);
     RUN_TEST(test_connected_session_is_not_aborted_by_10s_offline_drop_timer);
     RUN_TEST(test_failed_start_send_preserves_buffered_audio_for_reconnect);
     RUN_TEST(test_quiescent_only_when_idle_without_queued_work_even_if_bridge_absent);

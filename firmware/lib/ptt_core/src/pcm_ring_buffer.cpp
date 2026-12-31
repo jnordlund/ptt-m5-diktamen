@@ -71,18 +71,21 @@ size_t PcmRingBuffer::read_exact(uint8_t* out, size_t len) {
 }
 
 size_t PcmRingBuffer::read_up_to(uint8_t* out, size_t max_len) {
-    if (capacity_ == 0 || out == nullptr || max_len == 0) {
+    const size_t n = peek(0, out, max_len);
+    if (n > 0) {
+        const size_t r = read_idx_.load(std::memory_order_relaxed);
+        read_idx_.store(advance_index(r, n), std::memory_order_release);
+    }
+    return n;
+}
+
+size_t PcmRingBuffer::peek(size_t skip, uint8_t* out, size_t max_len) const {
+    const size_t avail = available();
+    if (skip >= avail || out == nullptr || max_len == 0) {
         return 0;
     }
-
-    const size_t r = read_idx_.load(std::memory_order_relaxed);
-    const size_t w = write_idx_.load(std::memory_order_acquire);
-    const size_t avail = used_from(r, w);
-    const size_t to_read = std::min(max_len, avail);
-    if (to_read == 0) {
-        return 0;
-    }
-
+    const size_t to_read = std::min(max_len, avail - skip);
+    const size_t r = advance_index(read_idx_.load(std::memory_order_relaxed), skip);
     const size_t offset = (r >= capacity_) ? (r - capacity_) : r;
     const size_t first_part = std::min(to_read, capacity_ - offset);
     std::memcpy(out, storage_ + offset, first_part);
@@ -91,7 +94,6 @@ size_t PcmRingBuffer::read_up_to(uint8_t* out, size_t max_len) {
         std::memcpy(out + first_part, storage_, second_part);
     }
 
-    read_idx_.store(advance_index(r, to_read), std::memory_order_release);
     return to_read;
 }
 

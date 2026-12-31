@@ -2,6 +2,7 @@
 #include <Preferences.h>
 #include <driver/gpio.h>
 #include <driver/rtc_io.h>
+#include <esp_random.h>
 #include <esp_rtc_time.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
@@ -26,6 +27,7 @@ namespace {
 
 ptt::SessionConfig make_session_config() {
     ptt::SessionConfig cfg{};
+    esp_fill_random(&cfg.boot_id, sizeof(cfg.boot_id));
     cfg.sample_rate_hz = ptt::config::kSampleRateHz;
     cfg.ws_frame_bytes = ptt::config::kWsFrameBytes;
     cfg.max_session_ms = ptt::config::kMaxSessionDurationMs;
@@ -80,6 +82,7 @@ ptt::HandsetUi g_ui;
 ptt::BacklightController g_backlight(ptt::config::kBacklightDimAfterMs,
                                      ptt::config::kBacklightOffAfterMs);
 bool g_btn_b_woke_screen = false;
+bool g_buffered_ready = false;
 bool g_boot_ok = false;
 ptt::IdleSleepPolicy g_idle_sleep(ptt::config::kDeepSleepAfterIdleMs);
 
@@ -353,7 +356,10 @@ void loop() {
         bool controller_was_capturing = audio_capturing;
         if (ptt::MutexGuard lock(g_state_mutex); lock) {
             controller_was_capturing = controller_was_capturing || g_controller->is_capturing();
-            g_controller->on_button_b_down(now_ms, *g_audio->ring_buffer());
+            // A wake press must never discard the saved session.
+            if (!g_controller->is_buffered() || g_backlight.is_awake()) {
+                g_controller->on_button_b_down(now_ms, *g_audio->ring_buffer());
+            }
         }
         if (controller_was_capturing) {
             g_backlight.on_activity(now_ms);
@@ -400,14 +406,18 @@ void loop() {
         }
     }
 
-    // 4. BtnA pressed -> wake screen, start Dictation Session, play Start-Chirp, and open Mic.
+    // 4. BtnA sends a buffered session or starts a new one. Wake before confirming.
     if (M5.BtnA.wasPressed()) {
+        const bool was_awake = g_backlight.is_awake();
         g_backlight.on_activity(now_ms);
         g_ui.set_backlight(ptt::BacklightLevel::Full);
         bool should_capture = false;
         bool muted_for_start = false;
         if (ptt::MutexGuard lock(g_state_mutex); lock) {
-            g_controller->on_button_a_down(now_ms, read_battery_status().pct, *g_audio->ring_buffer());
+            if (!g_controller->is_buffered() || was_awake) {
+                g_controller->on_button_a_down(now_ms, read_battery_status().pct,
+                                               *g_audio->ring_buffer());
+            }
             should_capture = g_controller->is_capturing();
             if (should_capture) {
                 const bool has_start_chirp =
@@ -441,14 +451,14 @@ void loop() {
 
     PTT_PROF(mark(ptt::diag::LoopSection::Buttons));
 
-    // 6. Advance timers (120 s cap, 10 s post-stop timeout, banner expiry) & check capture state.
+    // 6. Advance timers (120 s cap, 10 s auto-send window, banner expiry) & check capture state.
     bool controller_capturing = false;
     if (ptt::MutexGuard lock(g_state_mutex); lock) {
         g_controller->tick(now_ms, *g_audio->ring_buffer());
         controller_capturing = g_controller->is_capturing();
     }
 
-    // Stop DMA if SessionController ended capture automatically (120 s cap or disconnect),
+    // Stop DMA if SessionController ended capture automatically (120 s cap),
     // then notify controller so the final DMA tail flushes before stop is emitted.
     if (g_audio->is_capturing() && !controller_capturing) {
         g_audio->stop_capture();
@@ -476,7 +486,14 @@ void loop() {
         }
     }
 
-    const bool is_idle = (frame.session.phase == ptt::UiPhase::Ready ||
+    // Let the display sleep while a recording is held, then light the prompt on reconnect.
+    const bool buffered = frame.session.phase == ptt::UiPhase::Buffered;
+    const bool ready_to_send = buffered && frame.session.bridge_ready;
+    if (ready_to_send && !g_buffered_ready) {
+        g_backlight.on_activity(frame.now_ms);
+    }
+    g_buffered_ready = ready_to_send;
+    const bool is_idle = (buffered || frame.session.phase == ptt::UiPhase::Ready ||
                           frame.session.phase == ptt::UiPhase::Connecting);
     g_backlight.tick(frame.now_ms, is_idle);
     g_ui.set_backlight(g_backlight.level());

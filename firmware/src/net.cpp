@@ -150,6 +150,9 @@ void BridgeLink::run_loop() {
         } else {
             const uint32_t now_ms = millis();
             if (!tracking_disconnect_) {
+                if (MutexGuard lock(state_mutex_); lock) {
+                    controller_.on_bridge_disconnected(now_ms, ring_);
+                }
                 tracking_disconnect_ = true;
                 disconnected_since_ms_ = now_ms;
             } else if (static_cast<uint32_t>(now_ms - disconnected_since_ms_) >=
@@ -294,8 +297,9 @@ void BridgeLink::update_wifi_power_mode(bool wifi_connected) {
         if (MutexGuard lock(state_mutex_); lock) {
             // Bridge absent (rediscovery / reconnect backoff): nothing to stream, so let the
             // radio doze between retries instead of burning WIFI_PS_NONE indefinitely.
-            idle_ready = ws_connected ? controller_.is_idle_for_power_save()
-                                      : controller_.is_quiescent();
+            idle_ready = controller_.is_buffered() ||
+                         (ws_connected ? controller_.is_idle_for_power_save()
+                                       : controller_.is_quiescent());
         }
     }
 
@@ -491,12 +495,12 @@ void BridgeLink::flush_outbound() {
 
         if (!sent) {
             Serial.println("[net] WebSocket send failed; forcing reconnect");
-            if (action.is_start) {
-                if (MutexGuard lock(state_mutex_); lock) {
-                    controller_.on_start_send_failed();
-                }
-            }
+            // Some failed connections do not emit WStype_DISCONNECTED. Reset the
+            // cursor even in that case. A second notification is harmless.
             ws_.disconnect();
+            if (MutexGuard lock(state_mutex_); lock) {
+                controller_.on_bridge_disconnected(millis(), ring_);
+            }
             break;
         }
     }

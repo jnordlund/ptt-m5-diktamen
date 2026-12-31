@@ -71,6 +71,7 @@ impl HandsetSlot {
 
 #[derive(Clone)]
 struct BridgeContext {
+    bridge_id: u64,
     config: LiveConfig,
     events: EventSink,
     model_slot: TranscriberSlot,
@@ -138,7 +139,9 @@ impl Bridge {
             self.events.clone(),
         ));
 
+        // The reply cache lives exactly as long as this listener's worker.
         let ctx = BridgeContext {
+            bridge_id: getrandom::u64().expect("OS random number generator unavailable"),
             config: self.config,
             events: self.events,
             model_slot: self.model_slot,
@@ -232,6 +235,7 @@ async fn handle_handset(stream: TcpStream, peer: SocketAddr, mut ctx: BridgeCont
 
     let _ = reply_tx.send(BridgeMessage::Hello {
         v: PROTOCOL_VERSION,
+        bridge_id: ctx.bridge_id,
         model: ctx.model_slot.get().model_name().to_string(),
         ready: true,
     });
@@ -343,11 +347,15 @@ fn handle_control_message(
                 pcm_bytes: Vec::with_capacity(64 * 1024),
             });
         }
-        Ok(HandsetMessage::Stop { session_id }) => {
+        Ok(HandsetMessage::Stop {
+            session_id,
+            boot_id,
+        }) => {
             if active.as_ref().map(|s| s.session_id) == Some(session_id) {
                 let sess = active.take().expect("checked above");
                 let _ = job_tx.send(WorkerJob::Dictation {
                     session_id,
+                    boot_id,
                     pcm_bytes: sess.pcm_bytes,
                     reply_tx: reply_tx.clone(),
                 });

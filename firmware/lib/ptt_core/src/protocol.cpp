@@ -223,8 +223,12 @@ std::string encode_start(uint64_t session_id,
     return json;
 }
 
-std::string encode_stop(uint64_t session_id) {
-    return "{\"type\":\"stop\",\"session_id\":" + std::to_string(session_id) + "}";
+std::string encode_stop(uint64_t session_id, std::optional<uint64_t> boot_id) {
+    std::string json = "{\"type\":\"stop\",\"session_id\":" + std::to_string(session_id);
+    if (boot_id) {
+        json += ",\"boot_id\":" + std::to_string(*boot_id);
+    }
+    return json + "}";
 }
 
 std::string encode_cancel(uint64_t session_id) {
@@ -247,6 +251,7 @@ std::optional<BridgeEvent> parse_bridge_message(const std::string& json) {
     bool ready = false;
     bool has_ready = false;
     std::string model;
+    std::optional<uint64_t> bridge_id;
     std::optional<uint64_t> session_id;
     std::string text;
     bool has_text = false;
@@ -281,6 +286,10 @@ std::optional<BridgeEvent> parse_bridge_message(const std::string& json) {
             has_ready = true;
         } else if (key == "model") {
             if (!cursor.parse_string(model)) return std::nullopt;
+        } else if (key == "bridge_id") {
+            uint64_t id = 0;
+            if (!cursor.parse_uint64(id)) return std::nullopt;
+            bridge_id = id;
         } else if (key == "session_id") {
             uint64_t sid = 0;
             if (!cursor.parse_uint64(sid)) return std::nullopt;
@@ -314,6 +323,7 @@ std::optional<BridgeEvent> parse_bridge_message(const std::string& json) {
         event.protocol_version = static_cast<uint8_t>(version);
         event.model = std::move(model);
         event.ready = ready;
+        event.bridge_id = bridge_id;
         return event;
     }
 

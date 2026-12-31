@@ -17,6 +17,7 @@ enum class UiPhase {
     Ready,
     OnAir,
     Transcribing,
+    Buffered,
     Result,
     Empty,
     Cancelled,
@@ -47,6 +48,7 @@ struct OutboundAction {
 };
 
 struct SessionConfig {
+    uint64_t boot_id = 0;
     uint32_t sample_rate_hz = 16000;
     size_t ws_frame_bytes = 1280;
     uint32_t max_session_ms = 120000;
@@ -74,13 +76,13 @@ public:
     void on_capture_stopped(uint32_t now_ms);
 
     void on_bridge_event(const BridgeEvent& event, uint32_t now_ms);
-    void on_start_send_failed();
     void on_bridge_disconnected(uint32_t now_ms, PcmRingBuffer& ring);
 
     void tick(uint32_t now_ms, PcmRingBuffer& ring);
     OutboundAction next_outbound(uint32_t now_ms, PcmRingBuffer& ring);
     ChirpKind take_pending_chirp();
 
+    bool is_buffered() const { return state_ == State::Buffered; }
     bool is_capturing() const { return state_ == State::Capturing; }
     bool is_bridge_ready() const { return bridge_ready_; }
     // Idle with nothing queued for the Bridge, regardless of whether the Bridge is reachable.
@@ -101,12 +103,14 @@ private:
         StoppingCapture,
         Draining,
         AwaitingResult,
+        Buffered,
         ShowingResult,
         ShowingEmpty,
         ShowingCancelled,
         ShowingError,
     };
 
+    bool needs_delivery_check() const;
     void begin_stopping_capture(uint32_t now_ms);
     void begin_draining(uint32_t now_ms);
     void enter_error(const std::string& message, uint32_t now_ms);
@@ -118,7 +122,10 @@ private:
     uint64_t session_id_ = 0;
     std::optional<uint8_t> session_battery_pct_;
     bool start_sent_ = false;
-    bool stop_sent_ = false;
+    size_t send_offset_ = 0;
+    std::optional<uint64_t> bridge_id_;
+    std::optional<uint64_t> stop_bridge_id_;
+    bool unconfirmed_stop_ = false;
     bool ignore_button_until_release_ = false;
 
     uint32_t started_at_ms_ = 0;

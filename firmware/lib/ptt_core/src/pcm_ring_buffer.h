@@ -25,6 +25,9 @@ public:
     // Consumer (Core 0): reads up to max_len available bytes (for final partial frame).
     size_t read_up_to(uint8_t* out, size_t max_len);
 
+    // Copy without releasing storage. A reconnect can restart at offset zero.
+    size_t peek(size_t offset, uint8_t* out, size_t max_len) const;
+
     // Consumer (Core 0) or quiescent reset: drops all currently buffered bytes.
     void discard();
 
