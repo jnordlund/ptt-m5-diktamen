@@ -305,6 +305,54 @@ async fn rejects_missing_or_wrong_bearer_token_with_401_and_greets_valid_handset
 }
 
 #[tokio::test]
+async fn replay_after_lost_reply_pastes_only_once_and_distinguishes_reboots() {
+    let (fake, seen) = FakeTranscriber::new("fake", "Hej.");
+    let (paster, pasted, _) = FakePaster::with_delay(Duration::from_millis(100));
+    let bridge = Bridge::bind(test_config(), Arc::new(fake), Arc::new(paster))
+        .await
+        .unwrap();
+    let addr = bridge.local_addr();
+    let handle = bridge.spawn();
+    let pcm = synth_sine_pcm_i16(8_000, 8_000);
+    let mut replies = Vec::new();
+    let mut ids = Vec::new();
+    for boot_id in [123, 123, 123, 456] {
+        let (mut ws, hello) = connect_handset(addr).await;
+        ids.push(hello["bridge_id"].clone());
+        ws.send(Message::Text(
+            r#"{"type":"start","session_id":1,"sample_rate":16000}"#.into(),
+        ))
+        .await
+        .unwrap();
+        ws.send(Message::Binary(pcm.clone().into())).await.unwrap();
+        ws.send(Message::Text(
+            format!(r#"{{"type":"stop","session_id":1,"boot_id":{boot_id}}}"#).into(),
+        ))
+        .await
+        .unwrap();
+        if ids.len() == 1 {
+            // Lose the first connection after the worker has accepted the audio.
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while seen.lock().unwrap().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            drop(ws);
+        } else {
+            replies.push(recv_json(&mut ws).await);
+        }
+    }
+    assert_eq!(*seen.lock().unwrap(), vec![8_000, 8_000]);
+    assert_eq!(*pasted.lock().unwrap(), vec!["Hej.", "Hej."]);
+    assert_eq!(replies[0]["type"], "result");
+    assert_eq!(replies[0], replies[1]);
+    assert!(ids[0].is_u64() && ids.iter().all(|id| id == &ids[0]));
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn transcribes_valid_dictation_session_and_returns_result_with_latency() {
     let (fake, seen) = FakeTranscriber::new("fake-pianissimo", "Hej världen.");
     let (paster, pasted) = FakePaster::new();

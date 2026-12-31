@@ -86,17 +86,19 @@ sequenceDiagram
 - **Deep sleep (battery only):** After `20 min` without a button press, under the same idle rules as light sleep (screen off, no audio, quiescent session, no VBUS), the Handset saves the last AP (index into `secrets.h`, channel, BSSID) and the last **Bridge** address to RTC memory, turns Wi-Fi off, holds the backlight pin low and enters deep sleep. Only BtnA/BtnB (GPIO11/12, ext1 any-low) can wake it; the timer wakeup that auto light sleep leaves armed is cleared first. A press boots the Handset (~0.4 s), rejoins the AP directly (measured `1.25–1.4 s`) and reconnects to the Bridge without mDNS: Ready about `2 s` after the press. The press that wakes the Handset only wakes it (a BtnB wake never sends Enter); the next BtnA press records. The PM1 5 V boost (Grove/HAT port) and the IMU are left off at boot, and the ES8311 codec is fully powered down after every Chirp. Just before deep sleep the Handset also switches off the PM1's L3B rail (PM1 GPIO2: LCD panel and backlight, ES8311 codec/mic, speaker amp) and enables the PM1's own I2C idle sleep (I2C_CFG `0x09` = 1 s). M5GFX turns both back on at the next boot; wake-up time is unchanged.
 - **PSRAM buffer & burst catch-up:** A `4 MiB` circular ring buffer in PSRAM (~131 s capacity). If the **Handset** starts recording while the WebSocket reconnects, Core 1 buffers from millisecond 0. When `hello` arrives, Core 0 sends `start` and flushes the buffered `40 ms` frames in a tight burst.
 - **Maximum length per Dictation Session:** The **Handset** stops at `120 s`, sends `stop` and plays a double **Chirp**. At 32,000 bytes/s, a full session uses 3,840,000 bytes and leaves 354,304 bytes (346 KiB) free in the 4 MiB buffer. The **Bridge** defaults to `max_duration_s = 120` and discards PCM beyond the configured limit. An explicit value in `config.toml` takes precedence.
-- **Timeout after `stop`:** If the **Bridge** cannot be reached within `10 s` after the button is released, the session is dropped locally with `"No connection"` (so old speech is never pasted into the wrong window much later).
+- **Reconnect:** The Handset retains one full Dictation Session in PSRAM until a terminal reply or cancellation. Streaming advances a cursor. A disconnect resets the cursor, keeps capture running if still held, and drops any queued Enter. The next ready connection gets a fresh `start`, all PCM from byte zero and `stop`. A new recording cannot overwrite a pending one.
+- **Automatic retry window:** A retry may start up to `10 s` after release or automatic stop. An upload or transcription already in progress can finish normally. After the window, the Handset holds the audio for confirmation. Deep sleep is inhibited while audio is pending. Power loss or reboot loses the buffer.
+- **Lost reply:** The Bridge advertises a random `bridge_id` for the lifetime of its worker. The Handset includes a random per-boot `boot_id` in `stop` when the Bridge supports it. The serial worker keeps only the last reply in RAM, keyed by `(boot_id, session_id)`, so replaying the pending session returns that reply without a second paste. If the Bridge has restarted or does not advertise an ID, a lost reply requires a manual check before resending. Both fields are optional v1 extensions.
 
 ### JSON messages (text frames)
 - **Bridge → Handset:**
-  - `{"type":"hello","v":1,"model":"pianissimo-sv-Q8_0","ready":true}`
+  - `{"type":"hello","v":1,"bridge_id":1234,"model":"pianissimo-sv-Q8_0","ready":true}`
   - `{"type":"result","session_id":42,"text":"Hej världen.","latency_ms":85}`
   - `{"type":"empty","session_id":42,"reason":"silence"|"too_short"|"blank"}`
   - `{"type":"error","session_id":42,"code":"...","message":"..."}` *(`session_id` optional for connection errors)*
 - **Handset → Bridge:**
   - `{"type":"start","session_id":42,"sample_rate":16000,"battery_pct":84}`
-  - `{"type":"stop","session_id":42}`
+  - `{"type":"stop","session_id":42,"boot_id":5678}`
   - `{"type":"cancel","session_id":42}`
   - `{"type":"enter"}` *(the **Bridge** sends a `Return` keystroke to the active window)*
 
@@ -111,17 +113,18 @@ sequenceDiagram
 
 ### Dual-Core Architecture & ES8311 Half-Duplex
 - **Core 1 (Audio & UI):** Runs `M5.update()`, LCD rendering (~30 FPS), half-duplex speaker/mic switching, and `M5.Mic.record(..., 16000)` in `20 ms` steps (`320 samples`) straight into the PSRAM ring buffer.
-- **Core 0 (Network):** Owns Wi-Fi, mDNS and `WebSocketsClient` (not thread-safe: both `loop()` and `sendBIN()` run exclusively on Core 0). Drains `1280 B` frames from the ring buffer.
+- **Core 0 (Network):** Owns Wi-Fi, mDNS and `WebSocketsClient` (not thread-safe: both `loop()` and `sendBIN()` run exclusively on Core 0). Reads `1280 B` frames from the ring buffer without consuming them.
 - **Strict half-duplex:** Always drain `isRecording()`/`isPlaying()` and call `M5.Speaker.end()` before `M5.Mic.begin()`, and vice versa. Leave `M5.Speaker.end()` in effect when idle, so the `AW8737` PA (via `M5PM1 PYG3`) is off.
 
 ### Screen UX (`135 × 240`, portrait `rotation = 0`)
 - **Fixed top bar (~24 px):** Connection dot (green = ready, yellow = connecting, red = offline), mute icon (when muted), battery percentage (red `< 15 %`) + charging icon on USB-C.
-- **5 main modes:**
+- **6 main modes:**
   1. **Idle:** `READY` / `CONNECTING...`. After any activity (a press, a wake, the end of a session) the backlight stays at full brightness for `5 s`, is then dimmed (brightness `25` of `255`, full is `160`) until `30 s` and then turns off (also on USB-C).
   2. **ON AIR:** Red frame + `ON AIR`, timer (`00:04 / 120s`), live **VU meter** (~30 FPS) + a yellow `BUFFERING` badge while Wi-Fi reconnects.
   3. **Transcribing:** `"Transcribing..."`.
   4. **Result:** Green check + `latency_ms` + word-wrapped Swedish text (`M5GFX` UTF-8 font with `åäö`, cut with `...` after ~5–6 lines) for `4 s`.
-  5. **Empty / Cancelled / Error:** `"Silence"`, `"Cancelled"`, `"No connection"` or an error code for `1.5–2 s`.
+  5. **Empty / Cancelled / Error:** `"Silence"`, `"Cancelled"` or a Bridge error for `1.5–2 s`.
+  6. **SAVED:** Shows `Waiting for Mac` while offline. The screen may sleep and lights up on reconnect with `Ready to send` or `Check Mac first` if the paste outcome is uncertain.
 
 ### Chirps & Button Map
 - **Volume:** `140/255` (~55 %, safely below the battery cap `178/255` = 70 %).
@@ -132,9 +135,10 @@ sequenceDiagram
 - **Buttons:**
   - **Hold `BtnA`:** Push-to-talk (**Dictation Session**).
   - **Press `BtnB` *while* recording:** **Cancel (`cancel`)**: discards the buffer, sends `cancel`, plays the Cancel **Chirp**, shows `"Cancelled"` and ignores `BtnA` until it is released.
+  - **While SAVED:** If the display is off, either button wakes it first. Press `BtnA` when connected to send the buffered session, or `BtnB` to discard without sending Enter. `BtnB` can also discard while waiting offline during the automatic retry window.
   - **Double-click `BtnB` when idle:** Toggle **Chirp** sound on/muted (stored in NVS/`Preferences`).
   - **Single-click `BtnB` with the screen off:** Wake the screen (same full/dimmed/off schedule as above) to check battery and **Bridge** status (does **not** send `enter`).
-  - **Single-click `BtnB` with the screen on, full or dimmed (not while recording):** Send `{"type":"enter"}` to the **Bridge** to confirm/submit the typed text with `Return`.
+  - **Single-click `BtnB` with the screen on, full or dimmed (outside capture and buffered recovery):** Send `{"type":"enter"}` to the **Bridge** to confirm/submit the typed text with `Return`.
 
 ---
 
@@ -150,7 +154,7 @@ sequenceDiagram
 ### Transcription, Filters & Concurrency
 - **Model:** `/Users/jnordlund/Library/Application Support/com.pais.handy/models/pianissimo-sv-Q8_0.gguf` is loaded once at start (`Model::load`), warmed up with `0.5 s` of silence, and run with `RunOptions { language: Some("sv".into()), .. }`.
 - **Silence & short-clip filters:** Reject clips shorter than `min_duration_ms = 250` (`too_short`) or below the normalized RMS threshold `min_rms = 0.04` (`silence`, calibrated against the physical StickS3's MEMS mic). Never touch the clipboard if the model returns empty text or whitespace (`blank`).
-- **Concurrency:** One active **Handset** connection at a time (a new valid connection replaces a stale one). **Dictation Sessions** are serialized in a queue, so rapid presses never lose speech or collide during clipboard restore.
+- **Concurrency:** One active **Handset** connection at a time (a new valid connection replaces a stale one). The **Handset** accepts one pending **Dictation Session** at a time. The **Bridge** serializes transcription and paste so a retry waits for any in-flight session to finish.
 
 ### Clipboard-preserving paste (`Cmd+V`) & `Return`
 1. Read and save every `NSPasteboardItem` (all UTI types and raw `NSData`, so images, rich text and files are preserved).

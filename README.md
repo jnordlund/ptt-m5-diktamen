@@ -15,7 +15,7 @@ Wireless push-to-talk dictation. Hold the button on an M5Stack StickS3 and speak
 | --- | --- |
 | **Hold `BtnA`** (front) | Records while you hold it, up to 120 s. Release it and the text is pasted at the cursor on your Mac. |
 | **Press `BtnB`** (side) while recording | Cancels. Nothing is pasted. |
-| **Click `BtnB`** with the screen on | Presses `Return` on your Mac, for example to send the message you just dictated. |
+| **Click `BtnB`** when idle with the screen on | Presses `Return` on your Mac, for example to send the message you just dictated. |
 | **Click `BtnB`** with the screen off | Only wakes the screen, so you can check battery and connection. |
 | **Double-click `BtnB`** when idle | Turns the start and stop sounds off or on. |
 | **Click the power button** (side) | Turns the Handset on, or restarts it. Double-click turns it off. |
@@ -24,7 +24,13 @@ The Bridge also defaults to 120 seconds. If your `~/.config/ptt-m5-diktamen/conf
 
 The dot at the top of the screen shows the connection to the Bridge: green is ready, yellow is connecting, red is offline.
 
-The screen dims after 5 s and turns off after 30 s. On battery, the Handset goes into deep sleep after 20 min without a button press. Press `BtnA` or `BtnB` to wake it. That press only wakes it, so wait about 2 s for `READY` and then hold `BtnA` to talk.
+The screen dims after 5 s and turns off after 30 s. On battery, the Handset goes into deep sleep after 20 min without a button press unless a recording is pending. Press `BtnA` or `BtnB` to wake it. That press only wakes it, so wait about 2 s for `READY` and then hold `BtnA` to talk.
+
+## If Wi-Fi drops
+
+Keep talking. The Handset holds one Dictation Session (up to 120 seconds) in RAM and keeps recording through a disconnect. It automatically retries if the Bridge reconnects within 10 seconds of release. After that, look for **SAVED**, place the cursor, then press **A** to send or **B** to discard. If the display is off, the first press wakes it. Keep the Handset powered on until delivery.
+
+Update both the Handset and Bridge for automatic recovery after a lost reply. If **Check Mac first** appears, the text may already have been pasted. Check before resending.
 
 ## Install the Bridge
 

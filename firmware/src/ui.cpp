@@ -170,6 +170,9 @@ void HandsetUi::render(const UiFrame& frame) {
         case UiPhase::Transcribing:
             draw_transcribing_body(frame, anim_step);
             break;
+        case UiPhase::Buffered:
+            draw_buffered_body(frame);
+            break;
         case UiPhase::Result:
             draw_result_body(frame);
             break;
@@ -405,6 +408,24 @@ void HandsetUi::draw_transcribing_body(const UiFrame& frame, uint8_t anim_step) 
         canvas_.fillCircle(dx, 138, active ? 5 : 3, active ? kColorCyan : kColorDivider);
     }
 
+    canvas_.setTextDatum(textdatum_t::top_left);
+}
+
+void HandsetUi::draw_buffered_body(const UiFrame& frame) {
+    canvas_.fillRect(0, kBodyTop, kScreenWidth, kBodyHeight, kColorTranscribingBg);
+    canvas_.setTextDatum(textdatum_t::middle_center);
+    canvas_.setFont(&fonts::DejaVu18);
+    canvas_.setTextColor(kColorYellow, kColorTranscribingBg);
+    canvas_.drawString("SAVED", kScreenWidth / 2, 62);
+    canvas_.setFont(&fonts::DejaVu12);
+    canvas_.setTextColor(TFT_WHITE, kColorTranscribingBg);
+    canvas_.drawString(frame.session.text.c_str(), kScreenWidth / 2, 104);
+    if (frame.session.bridge_ready) {
+        canvas_.setTextColor(kColorCyan, kColorTranscribingBg);
+        canvas_.drawString("BtnA: Send", kScreenWidth / 2, 158);
+    }
+    canvas_.setTextColor(kColorMutedText, kColorTranscribingBg);
+    canvas_.drawString("BtnB: Discard", kScreenWidth / 2, 194);
     canvas_.setTextDatum(textdatum_t::top_left);
 }
 

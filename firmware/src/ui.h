@@ -82,6 +82,7 @@ private:
     void draw_idle_body(const UiFrame& frame);
     void draw_on_air_body(const UiFrame& frame, float smooth_vu);
     void draw_transcribing_body(const UiFrame& frame, uint8_t anim_step);
+    void draw_buffered_body(const UiFrame& frame);
     void draw_result_body(const UiFrame& frame);
     void draw_notice_body(const UiFrame& frame, uint16_t bg, uint16_t accent, const char* title);
 

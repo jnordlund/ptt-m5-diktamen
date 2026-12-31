@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 pub enum WorkerJob {
     Dictation {
         session_id: u64,
+        boot_id: Option<u64>,
         pcm_bytes: Vec<u8>,
         reply_tx: mpsc::UnboundedSender<BridgeMessage>,
     },
@@ -30,35 +31,48 @@ pub async fn run_worker(
     paster: Arc<dyn Paster>,
     events: EventSink,
 ) {
+    // One pending dictation per Handset. Serializing retries here also covers a
+    // reconnect while the original paste is still running. Never cache audio.
+    let mut last_reply: Option<((u64, u64), BridgeMessage)> = None;
     while let Some(job) = rx.recv().await {
         match job {
             WorkerJob::Dictation {
                 session_id,
+                boot_id,
                 pcm_bytes,
                 reply_tx,
             } => {
-                // Settings are read per Dictation Session so Status Menu and
-                // config.toml changes apply to the next session.
-                let cfg = config.get();
-                // Resolved per session too, so a model hot-swap lands between sessions.
-                let tr = model_slot.get();
-                let ps = Arc::clone(&paster);
+                let key = boot_id.map(|boot| (boot, session_id));
+                let cached = last_reply.as_ref().filter(|(id, _)| Some(*id) == key);
+                let response = if let Some((_, reply)) = cached {
+                    reply.clone()
+                } else {
+                    // Settings are read per Dictation Session so Status Menu and
+                    // config.toml changes apply to the next session.
+                    let cfg = config.get();
+                    // Resolved per session too, so a model hot-swap lands between sessions.
+                    let tr = model_slot.get();
+                    let ps = Arc::clone(&paster);
 
-                let response = tokio::task::spawn_blocking(move || {
-                    process_dictation_session(
-                        session_id,
-                        &pcm_bytes,
-                        &cfg,
-                        tr.as_ref(),
-                        ps.as_ref(),
-                    )
-                })
-                .await
-                .unwrap_or_else(|err| BridgeMessage::Error {
-                    session_id: Some(session_id),
-                    code: ErrorCode::WorkerPanic,
-                    message: err.to_string(),
-                });
+                    let reply = tokio::task::spawn_blocking(move || {
+                        process_dictation_session(
+                            session_id,
+                            &pcm_bytes,
+                            &cfg,
+                            tr.as_ref(),
+                            ps.as_ref(),
+                        )
+                    })
+                    .await
+                    .unwrap_or_else(|err| BridgeMessage::Error {
+                        session_id: Some(session_id),
+                        code: ErrorCode::WorkerPanic,
+                        message: err.to_string(),
+                    });
+
+                    last_reply = key.map(|id| (id, reply.clone()));
+                    reply
+                };
 
                 if let Some(outcome) = SessionOutcome::from_reply(&response) {
                     events.emit(BridgeEvent::SessionFinished {

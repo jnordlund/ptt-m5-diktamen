@@ -25,7 +25,7 @@ inline constexpr size_t kPsramRingBufferBytes = 4U * 1024U * 1024U; // 4 MiB (~1
 inline constexpr uint32_t kMaxSessionSeconds = 120;
 inline constexpr uint32_t kMaxSessionDurationMs = kMaxSessionSeconds * 1000U;
 inline constexpr size_t kMaxSessionBytes = kBytesPerSecond * kMaxSessionSeconds; // 3,840,000 bytes
-inline constexpr uint32_t kPostStopTimeoutMs = 10000;               // 10 s drop timeout after stop
+inline constexpr uint32_t kPostStopTimeoutMs = 10000;               // automatic retry window after release
 
 static_assert(kMaxSessionBytes + 2 * kDmaChunkBytes <= kPsramRingBufferBytes,
               "PSRAM must retain the whole session and both in-flight DMA buffers");
